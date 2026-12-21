@@ -1,0 +1,69 @@
+name: Steam companion
+on:
+  workflow_dispatch:
+  push:
+    paths: ['terraria-steam/**', '.github/workflows/steam-companion.yml']
+permissions:
+  contents: read
+jobs:
+  panel:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+          - runner: ubuntu-24.04
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ qt6-base-dev libx11-dev
+      - run: cmake -S terraria-steam -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure
+      - run: |
+          bash -n terraria-steam/scripts/launch.sh terraria-steam/scripts/install-mod.sh
+          python3 -m py_compile terraria-steam/scripts/mock.py
+          mkdir -p stage/bin stage/mod
+          install -m 755 build/terrariads-panel stage/bin/
+          install -m 755 terraria-steam/scripts/{launch,install-mod}.sh stage/
+          install -m 644 terraria-steam/README.md LICENSE stage/
+          cp -a terraria-steam/mod/TerrariaDualScreenSteam stage/mod/
+          tar -czf Terraria-DS-Steam-linux-${{ matrix.arch }}.tar.gz -C stage .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Terraria-DS-Steam-linux-${{ matrix.arch }}
+          path: Terraria-DS-Steam-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+  mod:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Fetch pinned tModLoader stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p tml
+          gh release download v2026.10.3.1 --repo tModLoader/tModLoader --pattern tModLoader.zip --dir tml
+          unzip -q tml/tModLoader.zip -d tml
+      - name: Compile mod
+        run: |
+          root="$PWD"
+          dll="$(find tml -name tModLoader.dll -print -quit)"
+          test -n "$dll"
+          cd "$(dirname "$dll")"
+          dotnet tModLoader.dll -server -nosteam -build "$root/terraria-steam/mod/TerrariaDualScreenSteam" -tmlsavedirectory "$root/build-profile"
+          cd "$root"
+          file="$(find build-profile -name TerrariaDualScreenSteam.tmod -print -quit)"
+          test -n "$file"
+          mkdir -p mod-output
+          cp "$file" mod-output/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Terraria-DS-Steam-mod
+          path: mod-output/TerrariaDualScreenSteam.tmod
+          if-no-files-found: error
