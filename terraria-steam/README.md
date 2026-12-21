@@ -6,9 +6,9 @@ This experimental Windows game bridge plus native Qt Linux companion targets **v
 
 - 32-bit .NET Framework launcher loads the locally installed Terraria.exe assembly, then calls the game's original entry point. No game files are redistributed or patched on disk.
 - Harmony attempts to hook the game's update method. Read-only single-player inventory, equipment, health, mana, defense and buffs sent over token-protected localhost UDP at 4 Hz.
-- Experimental player-centered explored-map preview at 1 Hz (192×160 world tiles sampled every two tiles); unexplored tiles stay black. Map errors do not interrupt stats. Sampling automatically drops to 48×40 if a capture takes over 10 ms; set TERRARIADS_MAP=0 before the launcher to disable it for comparisons. No item movement, multiplayer, crafting, or HUD changes.
+- Interactive explored-map viewer: full-world sampled overview, tap to zoom in, drag to pan, +/− zoom, Follow recenters on the player. Unexplored tiles stay black; coarse overview can miss narrow explored passages. Map sampling is split over game updates with a ~1.5 ms sampling target per update (not a hard total frame-time guarantee). Set TERRARIADS_MAP=0 before the launcher to disable it for comparisons. No item movement, multiplayer, crafting, or HUD changes.
 - Native ARM64 Qt companion for ArmadaOS and x86_64 for desktop testing. The wrapper retains the rest of Steam's launch command and Proton selection, changing only the game executable argument when enabled.
-- **Experimental:** vanilla Terraria 1.4.6.2 launch and read-only inventory/equipment telemetry verified by the user on AYN Thor Max / ArmadaOS under ARM64 Proton-CachyOS 11.0. The new map feed is not yet verified on hardware. Back up characters/worlds first; use a new test character/world. Steam Cloud, achievements, gamepad detection and playtime must be verified; they are not guaranteed. No extra Proton overrides required for the initial test.
+- **Experimental:** vanilla Terraria 1.4.6.2 launch and read-only inventory/equipment telemetry verified by the user on AYN Thor Max / ArmadaOS under ARM64 Proton-CachyOS 11.0. The original local map feed was verified with the vanilla 1.4.6.2 three-argument color accessor. The new interactive whole-world viewer is pending hardware testing. Back up characters/worlds first; use a new test character/world. Steam Cloud, achievements, gamepad detection and playtime must be verified; they are not guaranteed. No extra Proton overrides required for the initial test.
 
 ## Install on desktop Linux (CachyOS) or Thor
 
@@ -65,6 +65,6 @@ ctest --test-dir build --output-on-failure
 dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 ```
 
-Roadmap: verify the explored map and benchmark overhead on ARM64 Proton; add locally sourced item icons, map panning and zoom, later touchscreen inventory, crafting and optional HUD hiding. No writes to game state until the read-only milestone is tested.
+Roadmap: verify the explored map and benchmark overhead on ARM64 Proton; add locally sourced item icons and refine map navigation, later touchscreen inventory, crafting and optional HUD hiding. No writes to game state until the read-only milestone is tested.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
