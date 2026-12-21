@@ -23,11 +23,12 @@ jobs:
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
       - run: |
-          bash -n terraria-steam/scripts/launch.sh terraria-steam/scripts/install-mod.sh
+          for s in terraria-steam/scripts/*.sh; do bash -n "$s"; done
+          bash terraria-steam/tests/wrapper.sh
           python3 -m py_compile terraria-steam/scripts/mock.py
           mkdir -p stage/bin stage/mod
           install -m 755 build/terrariads-panel stage/bin/
-          install -m 755 terraria-steam/scripts/{launch,install-mod}.sh stage/
+          install -m 755 terraria-steam/scripts/{launch,install-mod,install-vanilla}.sh stage/
           install -m 644 terraria-steam/README.md LICENSE stage/
           cp -a terraria-steam/mod/TerrariaDualScreenSteam stage/mod/
           tar -czf Terraria-DS-Steam-linux-${{ matrix.arch }}.tar.gz -C stage .
@@ -36,34 +37,23 @@ jobs:
           name: Terraria-DS-Steam-linux-${{ matrix.arch }}
           path: Terraria-DS-Steam-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
-  mod:
+  vanilla:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - name: Fetch pinned tModLoader stable release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p tml
-          gh release download v2026.10.3.1 --repo tModLoader/tModLoader --pattern tModLoader.zip --dir tml
-          unzip -q tml/tModLoader.zip -d tml
-      - name: Compile mod
-        run: |
-          root="$PWD"
-          dll="$(find tml -name tModLoader.dll -print -quit)"
-          test -n "$dll"
-          cd "$(dirname "$dll")"
-          dotnet tModLoader.dll -server -nosteam -build "$root/terraria-steam/mod/TerrariaDualScreenSteam" -tmlsavedirectory "$root/build-profile"
-          cd "$root"
-          file="$(find build-profile -name TerrariaDualScreenSteam.tmod -print -quit)"
-          test -n "$file"
-          mkdir -p mod-output
-          cp "$file" mod-output/
+      - run: dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release -o bridge
+      - run: |
+          test -f bridge/TerrariaDSLauncher.exe
+          test -f bridge/0Harmony.dll
+          file bridge/TerrariaDSLauncher.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: Terraria-DS-Steam-mod
-          path: mod-output/TerrariaDualScreenSteam.tmod
+          name: Terraria-DS-Steam-vanilla
+          path: |
+            bridge/TerrariaDSLauncher.exe
+            bridge/TerrariaDSLauncher.exe.config
+            bridge/0Harmony.dll
           if-no-files-found: error
