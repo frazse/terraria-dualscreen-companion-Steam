@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 set -u
+logdir="${XDG_STATE_HOME:-$HOME/.local/state}/terrariads-steam"
+wrapper_log=/dev/null
+if mkdir -p "$logdir"; then wrapper_log="$logdir/launcher.log"; fi
+note() { printf '%s\n' "$*" >>"$wrapper_log"; printf '%s\n' "$*" >&2; }
+{
+    printf '\n=== %s ===\n' "$(date -Is)"
+    printf 'cwd=%q vanilla=%q desktop=%q runtime=%q\n' "$PWD" "${TERRARIADS_VANILLA:-0}" "${TERRARIADS_DESKTOP:-0}" "${XDG_RUNTIME_DIR:-}"
+    printf 'argv:'; printf ' %q' "$@"; printf '\n'
+} >>"$wrapper_log"
 if (( $# == 0 )); then echo "Usage: $0 <Steam command> [args...]" >&2; exit 2; fi
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 panel="$here/bin/terrariads-panel"
-if [[ ! -x "$panel" ]]; then echo "Terraria DS Steam panel missing; starting game normally." >&2; exec "$@"; fi
+if [[ ! -x "$panel" ]]; then note "Terraria DS Steam panel missing; starting game normally."; exec "$@"; fi
 if ! command -v armada-run-bottom >/dev/null || [[ ! -r "${XDG_RUNTIME_DIR:-/run/user/$UID}/armada-bottom-env" ]]; then
     if [[ "${TERRARIADS_DESKTOP:-0}" != 1 ]]; then
-        echo "Armada bottom screen inactive; starting game normally." >&2; exec "$@"
+        note "Armada bottom screen inactive; starting game normally."; exec "$@"
     fi
     bottom=()
 else
@@ -16,22 +25,24 @@ if [[ "${TERRARIADS_VANILLA:-0}" == 1 ]]; then
     argv=("$@")
     found=0
     for i in "${!argv[@]}"; do
-        if [[ "${argv[$i]##*/}" == Terraria.exe && -f "${argv[$i]}" ]]; then
-            launcher="${argv[$i]%/*}/TerrariaDSLauncher.exe"
+        base="${argv[$i]##*/}"
+        if [[ "${base,,}" == terraria.exe && -f "${argv[$i]}" ]]; then
+            launcher="$(dirname -- "${argv[$i]}")/TerrariaDSLauncher.exe"
             if [[ ! -f "$launcher" || ! -f "${launcher%/*}/0Harmony.dll" ]]; then
-                echo "Vanilla bridge missing; launching original Terraria." >&2
+                note "Vanilla bridge missing: $launcher; launching original Terraria."
                 exec "$@"
             fi
+            note "Using vanilla bridge: $launcher"
             argv[$i]="$launcher"
             found=1
             break
         fi
     done
-    if (( ! found )); then echo "Terraria.exe argument not found; starting game normally." >&2; exec "$@"; fi
+    if (( ! found )); then note "Terraria.exe argument not found; starting game normally."; exec "$@"; fi
     set -- "${argv[@]}"
 fi
 export TERRARIADS_PORT="$(( 20000 + RANDOM % 35000 ))"
-if ! read -r TERRARIADS_TOKEN </proc/sys/kernel/random/uuid; then exec "$@"; fi
+if ! read -r TERRARIADS_TOKEN </proc/sys/kernel/random/uuid; then note "Session token unavailable"; exec "$@"; fi
 export TERRARIADS_TOKEN
 flags=()
 platform=()
@@ -48,6 +59,7 @@ if mkdir -p "$logdir"; then
 else
     log=/dev/null
 fi
+note "Starting companion panel on port $TERRARIADS_PORT"
 # Use host Qt and avoid inherited Steam/Proton library injection for the native panel.
 env -u LD_PRELOAD -u LD_LIBRARY_PATH "${bottom[@]}" env -u LD_PRELOAD -u LD_LIBRARY_PATH -u QT_QPA_PLATFORM "${platform[@]}" "QT_SCALE_FACTOR=${TERRARIADS_SCALE:-2}" "$panel" --port "$TERRARIADS_PORT" "${flags[@]}" >"$log" 2>&1 &
 panel_pid=$!
@@ -61,4 +73,5 @@ game_pid=$!
 wait "$game_pid"; result=$?
 # A trapped signal can interrupt wait before the child has exited.
 if kill -0 "$game_pid" 2>/dev/null; then wait "$game_pid"; result=$?; fi
+note "Game exited with status $result"
 exit "$result"
