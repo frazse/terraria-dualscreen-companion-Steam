@@ -70,14 +70,17 @@ public:
         if(onRequest) onRequest();
     }
     void position(const QJsonObject &obj) {
-        playerX=obj.value("playerX").toInt(playerX); playerY=obj.value("playerY").toInt(playerY);
-        if(active) update();
+        int x=obj.value("playerX").toInt(playerX), y=obj.value("playerY").toInt(playerY);
+        if(x==playerX && y==playerY) return;
+        playerX=x; playerY=y;
+        if(active) { updateInfo(); update(); }
     }
     void updateInfo() {
         if(!onInfo) return;
         QString info=mode=="overview"?"Full world • tap to zoom":mode=="follow"?"Following player • drag to pan":"Map view • drag to pan";
         if(patchCount>0 && receivedPatches.size()<patchCount)
             info+=QString(" • detail %1%").arg(100*receivedPatches.size()/patchCount);
+        if(worldW>0) info+=QString(" • X %1 / Y %2").arg(playerX).arg(playerY);
         onInfo(worldW<=0?"Local map preview":info);
     }
     QJsonObject requestPayload() const {
@@ -195,7 +198,42 @@ class Panel : public QWidget {
     QTableWidget *inventory, *gear;
     MapView *map;
     QTimer watchdog;
-    QByteArray lastInventory, lastGear;
+    QJsonArray inventoryData, gearData;
+    QJsonArray lastInventory, lastGear;
+    int lastSelected=-2, gearSelected=-2;
+    QLabel *location;
+    static QString slotLabel(int index, bool equipment) {
+        if(equipment) {
+            if(index<3) return QStringList{"Head","Body","Legs"}.value(index);
+            if(index<10) return QString("Accessory %1").arg(index-2);
+            if(index<13) return QStringList{"Vanity head","Vanity body","Vanity legs"}.value(index-10);
+            if(index<20) return QString("Vanity acc. %1").arg(index-12);
+            return QString::number(index+1);
+        }
+        if(index<10) return QString("Hotbar %1").arg(index+1);
+        if(index>=50 && index<=53) return QString("Coin %1").arg(index-49);
+        if(index>=54 && index<=57) return QString("Ammo %1").arg(index-53);
+        return QString::number(index+1);
+    }
+    static QColor rarityColor(int rare) {
+        switch(rare) {
+            case -1:return QColor("#a6a6a6");
+            case 1:return QColor("#a0baff");
+            case 2:return QColor("#80e695");
+            case 3:return QColor("#ffc580");
+            case 4:return QColor("#ff9a9a");
+            case 5:return QColor("#f6a0d4");
+            case 6:return QColor("#ea9bff");
+            case 7:return QColor("#a4f6a4");
+            case 8:return QColor("#ffe77f");
+            case 9:return QColor("#76dffc");
+            case 10:return QColor("#ffb85d");
+            case 11:return QColor("#ff7777");
+            case -11:return QColor("#ffb64c");
+            case -12:return QColor("#ffdb72");
+            default:return QColor("#edf1f3");
+        }
+    }
     bool connected = false;
     static QTableWidget *table() {
         auto *t = new QTableWidget(0, 3);
@@ -213,10 +251,10 @@ class Panel : public QWidget {
         QScroller::grabGesture(t->viewport(), QScroller::TouchGesture);
         return t;
     }
-    static void updateTable(QTableWidget *t, const QJsonArray &arr, int selected, QByteArray &cache) {
-        QByteArray key = QJsonDocument(arr).toJson(QJsonDocument::Compact) + QByteArray::number(selected);
-        if (cache == key) return;
-        cache = key;
+    static void updateTable(QTableWidget *t, const QJsonArray &arr, int selected, QJsonArray &cache, int &cachedSelected, bool equipment=false) {
+        if (cache == arr && selected == cachedSelected) return;
+        cache = arr;
+        cachedSelected = selected;
         const int scroll = t->verticalScrollBar()->value();
         t->setUpdatesEnabled(false);
         t->setRowCount(0);
@@ -228,9 +266,10 @@ class Panel : public QWidget {
             QString name = slot.value("name").toString();
             if (slot.value("favorite").toBool()) name.prepend("★ ");
             t->insertRow(row);
-            t->setItem(row, 0, new QTableWidgetItem(QString::number(index+1)));
+            t->setItem(row, 0, new QTableWidgetItem(slotLabel(index,equipment)));
             t->setItem(row, 1, new QTableWidgetItem(name));
             t->setItem(row, 2, new QTableWidgetItem(QString::number(slot.value("stack").toInt())));
+            t->item(row,1)->setForeground(rarityColor(slot.value("rare").toInt()));
             if (index == selected)
                 for (int c=0;c<3;c++) t->item(row,c)->setBackground(QColor("#3a584f"));
             row++;
@@ -264,8 +303,19 @@ class Panel : public QWidget {
         stats->setText("Defense  " + QString::number(obj.value("defense").toInt()));
         setBar(hp, obj, "health", "maxHealth", "HP");
         setBar(mana, obj, "mana", "maxMana", "Mana");
-        updateTable(inventory, obj.value("inventory").toArray(), obj.value("selected").toInt(), lastInventory);
-        updateTable(gear, obj.value("equipment").toArray(), -1, lastGear);
+        // Partial packets retain the last complete inventory; a full refresh is
+        // repeated by the bridge to recover from dropped localhost packets.
+        if(obj.contains("inventory")) inventoryData=obj.value("inventory").toArray();
+        if(obj.contains("equipment")) gearData=obj.value("equipment").toArray();
+        if(inventory->isVisible()) updateTable(inventory, inventoryData, obj.value("selected").toInt(), lastInventory, lastSelected);
+        if(gear->isVisible()) updateTable(gear, gearData, -1, lastGear, gearSelected, true);
+        QString where;
+        if(obj.contains("tileX")) where=QString("Tile %1, %2").arg(obj.value("tileX").toInt()).arg(obj.value("tileY").toInt());
+        if(obj.contains("clockMinutes")) {
+            int m=obj.value("clockMinutes").toInt();
+            where+=QString(" • %1:%2").arg(m/60,2,10,QChar('0')).arg(m%60,2,10,QChar('0'));
+        }
+        location->setText(where);
         QStringList names;
         for (auto v : obj.value("buffs").toArray()) names << v.toString();
         buffs->setText(names.isEmpty() ? "No active buffs" : names.join(" · "));
@@ -290,6 +340,8 @@ public:
         layout->addWidget(hp); layout->addWidget(mana);
         stats = new QLabel("Defense —");
         layout->addWidget(stats);
+        location = new QLabel;
+        layout->addWidget(location);
         buffs = new QLabel("No active buffs");
         buffs->setTextFormat(Qt::PlainText);
         buffs->setWordWrap(true);
@@ -329,7 +381,7 @@ public:
             bool mapActive=tabs->widget(index)==mapPage;
             map->setActive(mapActive);
             hp->setVisible(!mapActive); mana->setVisible(!mapActive); stats->setVisible(!mapActive);
-            buffs->setVisible(!mapActive); note->setVisible(!mapActive);
+            buffs->setVisible(!mapActive); location->setVisible(!mapActive); note->setVisible(!mapActive);
         });
         if (!socket.bind(QHostAddress::LocalHost, port, QUdpSocket::DontShareAddress))
             throw std::runtime_error(socket.errorString().toStdString());
@@ -351,7 +403,7 @@ public:
                 header->setText("Terraria Dual Screen");
                 stats->setText("Defense —"); buffs->clear();
                 hp->reset(); mana->reset(); inventory->setRowCount(0); gear->setRowCount(0);
-                lastInventory.clear(); lastGear.clear(); map->reset();
+                lastInventory=QJsonArray(); lastGear=QJsonArray(); lastSelected=gearSelected=-2; inventoryData=QJsonArray(); gearData=QJsonArray(); location->clear(); map->reset();
             }
         });
         watchdog.start(500);
