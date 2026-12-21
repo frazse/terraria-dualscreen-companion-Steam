@@ -57,7 +57,7 @@ public:
     std::function<void()> onRequest;
     std::function<void(const QString&)> onInfo;
     void reset() {
-        map=QImage(); worldW=worldH=spanX=spanY=0; sequence=active?1:0; mode=desiredMode="overview"; desiredStep=2;
+        map=QImage(); worldW=worldH=spanX=spanY=0; if(active || sequence>0) ++sequence; mode=desiredMode="overview"; desiredStep=2;
         generation=-1; patchCount=0; receivedPatches.clear();
         dragging=false; dragOffset={};
         if(onInfo) onInfo("Waiting for explored map…");
@@ -300,15 +300,18 @@ class Panel : public QWidget {
         if(!mapRequestAge.isValid() || mapRequestAge.elapsed()>1000) sendMapRequest();
         header->setText(obj.value("player").toString() + "  •  " + obj.value("world").toString());
         status->setText(obj.value("dead").toBool() ? "Respawning" : "Live · single-player");
-        stats->setText("Defense  " + QString::number(obj.value("defense").toInt()));
-        setBar(hp, obj, "health", "maxHealth", "HP");
-        setBar(mana, obj, "mana", "maxMana", "Mana");
+        if(hp->isVisible()) {
+            stats->setText("Defense  " + QString::number(obj.value("defense").toInt()));
+            setBar(hp, obj, "health", "maxHealth", "HP");
+            setBar(mana, obj, "mana", "maxMana", "Mana");
+        }
         // Partial packets retain the last complete inventory; a full refresh is
         // repeated by the bridge to recover from dropped localhost packets.
         if(obj.contains("inventory")) inventoryData=obj.value("inventory").toArray();
         if(obj.contains("equipment")) gearData=obj.value("equipment").toArray();
         if(inventory->isVisible()) updateTable(inventory, inventoryData, obj.value("selected").toInt(), lastInventory, lastSelected);
         if(gear->isVisible()) updateTable(gear, gearData, -1, lastGear, gearSelected, true);
+        if(!location->isVisible()) return;
         QString where;
         if(obj.contains("tileX")) where=QString("Tile %1, %2").arg(obj.value("tileX").toInt()).arg(obj.value("tileY").toInt());
         if(obj.contains("clockMinutes")) {
@@ -446,6 +449,10 @@ int main(int argc, char **argv)
         if(view.requestPayload().value("step").toInt()!=1) return 5;
         view.overview();
         if(view.requestPayload().value("mode").toString()!="overview") return 6;
+        view.setActive(true);
+        int beforeReset=view.requestPayload().value("seq").toInt();
+        view.reset();
+        if(view.requestPayload().value("seq").toInt()<=beforeReset) return 9;
         return 0;
     }
     bool ok;
