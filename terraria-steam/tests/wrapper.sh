@@ -19,3 +19,9 @@ test "$rc" = 7
 rm "$tmp/bin/terrariads-panel"
 "$tmp/launch.sh" bash -c 'exit 0'
 echo 'Wrapper tests passed'
+# The exact executable argument is replaced without altering Proton or other arguments.
+mkdir -p "$tmp/game dir"
+touch "$tmp/game dir/Terraria.exe" "$tmp/game dir/TerrariaDSLauncher.exe" "$tmp/game dir/0Harmony.dll"
+cp /bin/true "$tmp/bin/terrariads-panel"
+TERRARIADS_VANILLA=1 TERRARIADS_DESKTOP=1 XDG_RUNTIME_DIR="$tmp" XDG_STATE_HOME="$tmp/state" \
+    "$tmp/launch.sh" bash -c 'test "$1" = "$2/TerrariaDSLauncher.exe"' check "$tmp/game dir/Terraria.exe" "$tmp/game dir"
