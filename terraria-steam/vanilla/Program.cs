@@ -195,6 +195,14 @@ namespace TerrariaDSVanilla
         private static bool Bool(object value) => value is bool && (bool)value;
         private static string Str(object value) => value == null ? "" : value.ToString();
         private static object Static(string name) => Read(main, null, name);
+        private static int AnimationFrames(Array animations, int type)
+        {
+            if (animations == null || type >= animations.Length) return 1;
+            var animation = animations.GetValue(type);
+            return animation != null && animation.GetType().Name == "DrawAnimationVertical"
+                ? Math.Max(1, Int(Read(animation, "FrameCount"))) : 1;
+        }
+
         private sealed class SlotSnapshot
         {
             private struct Slot
@@ -211,7 +219,7 @@ namespace TerrariaDSVanilla
 
             public void Reset() { slots = new Slot[0]; }
 
-            public void Write(Dictionary<string, object> payload, string key, Array items, bool full)
+            public void Write(Dictionary<string, object> payload, string key, Array items, Array animations, bool full)
             {
                 int count = items?.Length ?? 0;
                 bool changed = slots.Length != count;
@@ -233,7 +241,7 @@ namespace TerrariaDSVanilla
                 {
                     var item = slots[i];
                     if (item.Type > 0) result.Add(new { slot = i, type = item.Type, stack = item.Stack,
-                        name = item.Name, rare = item.Rare, favorite = item.Favorite });
+                        name = item.Name, rare = item.Rare, favorite = item.Favorite, frames = AnimationFrames(animations, item.Type) });
                 }
                 payload[key] = result;
             }
@@ -813,9 +821,10 @@ namespace TerrariaDSVanilla
                 {
                     nextItems = now + 750;
                     bool full = now >= nextFullItems;
-                    Inventory.Write(payload, "inventory", Read(player,"inventory") as Array, full);
-                    Equipment.Write(payload, "equipment", Read(player,"armor") as Array, full);
-                    Dyes.Write(payload, "dyes", Read(player,"dye") as Array, full);
+                    var animations = Static("itemAnimations") as Array;
+                    Inventory.Write(payload, "inventory", Read(player,"inventory") as Array, animations, full);
+                    Equipment.Write(payload, "equipment", Read(player,"armor") as Array, animations, full);
+                    Dyes.Write(payload, "dyes", Read(player,"dye") as Array, animations, full);
                     if (full) nextFullItems = now + 3000;
                 }
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(payload));

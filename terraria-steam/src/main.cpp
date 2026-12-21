@@ -303,7 +303,12 @@ protected:
         if(!equipment) {
             p.setPen(QColor("#a7bac1"));
             p.drawText(QRect(area.x(),0,area.width(),20),Qt::AlignVCenter,"Hotbar");
-            p.drawText(QRect(area.x()+area.width()*10/12,0,area.width()*2/12,20),Qt::AlignCenter,"Coins / Ammo");
+            for(int col=10; col<12; ++col) {
+                const int left=area.x()+area.width()*col/12, right=area.x()+area.width()*(col+1)/12;
+                const QString name=col==10 ? "Coins" : "Ammo";
+                p.drawText(QRect(left,0,right-left,20),Qt::AlignCenter,
+                    fontMetrics().elidedText(name,Qt::ElideRight,right-left));
+            }
         }
         for(int row=0; row<rows(); ++row) {
             int top=area.y()+row*area.height()/rows(), bottom=area.y()+(row+1)*area.height()/rows();
@@ -324,10 +329,12 @@ protected:
                 if(item.isEmpty()) continue;
                 const auto sprite=icon("Item",item.value("type").toInt());
                 if(!sprite.isNull()) {
-                    QSize size=sprite.size().scaled(cell.size()-QSize(8,8),Qt::KeepAspectRatio);
+                    const int frames=qBound(1,item.value("frames").toInt(1),sprite.height());
+                    const QRect source(0,0,sprite.width(),sprite.height()/frames);
+                    const QSize size=source.size().scaled(cell.size()-QSize(8,8),Qt::KeepAspectRatio);
                     QRect dest(QPoint(),size);
                     dest.moveCenter(cell.center());
-                    p.drawImage(dest,sprite);
+                    p.drawImage(dest,sprite,source);
                 } else {
                     p.drawText(cell.adjusted(3,3,-3,-3),Qt::AlignCenter,
                         fontMetrics().elidedText(item.value("name").toString(),Qt::ElideRight,qMax(0,cell.width()-6)));
@@ -460,7 +467,7 @@ class Panel : public QWidget {
         age.restart();
         if(!mapRequestAge.isValid() || mapRequestAge.elapsed()>1000) sendMapRequest();
         header->setText(obj.value("player").toString() + "  •  " + obj.value("world").toString());
-        status->setText(obj.value("dead").toBool() ? "Respawning" : "Live · single-player");
+        status->setText(obj.value("dead").toBool() ? "Respawning" : "Live · read-only");
         if(hp->isVisible()) {
             stats->setText("Defense  " + QString::number(obj.value("defense").toInt()));
             setBar(hp, obj, "health", "maxHealth", "HP");
@@ -503,11 +510,16 @@ public:
         layout->addWidget(status);
         hp = new QProgressBar; hp->setObjectName("hp");
         mana = new QProgressBar; mana->setObjectName("mana");
-        layout->addWidget(hp); layout->addWidget(mana);
+        auto *vitals=new QHBoxLayout;
+        vitals->addWidget(hp); vitals->addWidget(mana);
+        layout->addLayout(vitals);
+        auto *worldInfo=new QHBoxLayout;
         stats = new QLabel("Defense —");
-        layout->addWidget(stats);
+        worldInfo->addWidget(stats);
         location = new QLabel;
-        layout->addWidget(location);
+        location->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+        worldInfo->addWidget(location,1);
+        layout->addLayout(worldInfo);
         buffStrip=new QScrollArea;
         buffStrip->setFrameShape(QFrame::NoFrame);
         buffStrip->setWidgetResizable(true);
@@ -553,14 +565,11 @@ public:
         tabs->addTab(gear, "Equipment");
         tabs->addTab(mapPage, "Map");
         layout->addWidget(tabs, 1);
-        auto *note = new QLabel("Read-only preview");
-        note->setStyleSheet("color:#a7bac1;font-size:12px;");
-        layout->addWidget(note);
-        connect(tabs,&QTabWidget::currentChanged,this,[this,tabs,mapPage,note](int index){
+        connect(tabs,&QTabWidget::currentChanged,this,[this,tabs,mapPage](int index){
             bool mapActive=tabs->widget(index)==mapPage;
             map->setActive(mapActive);
             hp->setVisible(!mapActive); mana->setVisible(!mapActive); stats->setVisible(!mapActive);
-            buffStrip->setVisible(!mapActive); location->setVisible(!mapActive); note->setVisible(!mapActive);
+            buffStrip->setVisible(!mapActive); location->setVisible(!mapActive);
             refreshItems();
         });
         if (!socket.bind(QHostAddress::LocalHost, port, QUdpSocket::DontShareAddress))
