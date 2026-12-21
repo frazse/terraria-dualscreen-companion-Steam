@@ -1,3 +1,7 @@
+# Terraria Dual Screen Companion — Steam / ArmadaOS fork
+
+> **Steam/Linux preview:** see [Terraria Dual Screen Steam installation and status](terraria-steam/README.md). The original Android documentation follows unchanged.
+
 # Terraria Dual Screen Companion
 
 **A second-screen companion for Terraria on dual-screen Android devices (built and tested on the AYN Thor).**
