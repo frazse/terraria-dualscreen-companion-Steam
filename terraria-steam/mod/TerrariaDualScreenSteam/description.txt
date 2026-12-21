@@ -1,0 +1,1 @@
+Experimental read-only second-display companion for tModLoader, single-player only.
