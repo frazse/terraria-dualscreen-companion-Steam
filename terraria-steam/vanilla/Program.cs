@@ -103,7 +103,7 @@ namespace TerrariaDSVanilla
         private static string token;
         private static long next;
         private static long nextMap;
-        private static bool firstMap, coarseMap, mapEnabled;
+        private static bool firstMap, coarseMap, mapEnabled, mapUnsupported;
         private static Func<object, int, int, int> mapPixel;
         private static Type mapHelper;
         private const int MapWidth = 96, MapHeight = 80, MapStep = 2;
@@ -179,21 +179,93 @@ namespace TerrariaDSVanilla
             });
             if (indexer == null) throw new MissingMemberException("WorldMap[int,int]");
             var tileType = indexer.PropertyType;
-            var colorMethod = mapHelper == null ? null : mapHelper.GetMethods(Flags).FirstOrDefault(m =>
-            {
-                var ps = m.GetParameters();
-                return m.IsStatic && m.Name == "GetMapTileXnaColor" && ps.Length == 1 &&
-                    (ps[0].ParameterType == tileType || ps[0].ParameterType == tileType.MakeByRefType());
-            });
-            if (colorMethod == null) throw new MissingMethodException("MapHelper.GetMapTileXnaColor(MapTile)");
             var map = Expression.Parameter(typeof(object), "map");
             var x = Expression.Parameter(typeof(int), "x");
             var y = Expression.Parameter(typeof(int), "y");
             var tile = Expression.Variable(tileType, "tile");
-            var color = Expression.Variable(colorMethod.ReturnType, "color");
             var light = Expression.Convert(Expression.PropertyOrField(tile, "Light"), typeof(int));
+            var knownTypes = new[] { mapHelper, tileType, worldMapType }.Where(t => t != null);
+            // New releases may move the color helpers to another map type.
+            Type[] assemblyTypes;
+            try { assemblyTypes = tileType.Assembly.GetTypes(); }
+            catch (ReflectionTypeLoadException ex) { assemblyTypes = ex.Types; }
+            var types = knownTypes.Concat(assemblyTypes.Where(t => t != null &&
+                t.Namespace == "Terraria.Map" &&
+                (t.Name.IndexOf("color", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 t.Name.IndexOf("helper", StringComparison.OrdinalIgnoreCase) >= 0))).Distinct().ToArray();
+            Expression getColor = null;
+            bool approximate = false;
+            foreach (var type in types)
+            {
+                foreach (var method in type.GetMethods(Flags))
+                {
+                    if (!new[] { "GetMapTileXnaColor", "GetMapTileColor", "GetTileColor", "GetColor" }.Contains(method.Name))
+                        continue;
+                    if (!HasRgb(method.ReturnType)) continue;
+                    var ps = method.GetParameters();
+                    if (!method.IsStatic && type == tileType && ps.Length == 0)
+                    {
+                        getColor = Expression.Call(tile, method);
+                    }
+                    else if (method.IsStatic && ps.Length >= 1 &&
+                        (ps[0].ParameterType == tileType || ps[0].ParameterType == tileType.MakeByRefType()))
+                    {
+                        if (ps.Length == 1) getColor = Expression.Call(method, tile);
+                        else if (ps.Length == 3 && ps.Skip(1).All(p => p.ParameterType == typeof(int)))
+                            getColor = Expression.Call(method, tile, x, y);
+                    }
+                    if (getColor != null)
+                    {
+                        Program.Log("Map color accessor: " + type.FullName + "." + method);
+                        break;
+                    }
+                }
+                if (getColor != null) break;
+            }
+            // Some vanilla releases expose only the map's internal palette.
+            // Read the installed game's palette by tile type; approximate light, no paint.
+            if (getColor == null)
+            {
+                foreach (var type in types)
+                {
+                    var palette = type.GetFields(Flags).FirstOrDefault(f =>
+                        f.IsStatic && f.FieldType.IsArray && f.FieldType.GetArrayRank() == 1 &&
+                        HasRgb(f.FieldType.GetElementType()) &&
+                        (f.Name.IndexOf("colorLookup", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         f.Name.IndexOf("palette", StringComparison.OrdinalIgnoreCase) >= 0));
+                    if (palette == null) continue;
+                    var array = Expression.Field(null, palette);
+                    var index = Expression.Convert(Expression.PropertyOrField(tile, "Type"), typeof(int));
+                    var valid = Expression.AndAlso(Expression.NotEqual(array, Expression.Constant(null, palette.FieldType)),
+                        Expression.AndAlso(Expression.GreaterThanOrEqual(index, Expression.Constant(0)),
+                            Expression.LessThan(index, Expression.ArrayLength(array))));
+                    getColor = Expression.Condition(valid, Expression.ArrayIndex(array, index),
+                        Expression.Default(palette.FieldType.GetElementType()));
+                    approximate = true;
+                    Program.Log("Map color accessor: " + type.FullName + "." + palette.Name +
+                        " (palette fallback; paint not reproduced)");
+                    break;
+                }
+            }
+            if (getColor == null)
+            {
+                // Capture signatures once to make a later version-specific fix possible.
+                foreach (var type in types)
+                {
+                    Program.Log("Map type: " + type.FullName);
+                    foreach (var m in type.GetMethods(Flags).Where(m => m.Name.IndexOf("color", StringComparison.OrdinalIgnoreCase) >= 0))
+                        Program.Log("Map method: " + m);
+                    foreach (var f in type.GetFields(Flags).Where(f => f.Name.IndexOf("color", StringComparison.OrdinalIgnoreCase) >= 0))
+                        Program.Log("Map field: " + f);
+                }
+                throw new MissingMethodException("No supported map color accessor or palette");
+            }
+            var color = Expression.Variable(getColor.Type, "color");
             Func<string, Expression> channel = name =>
-                Expression.Convert(Expression.PropertyOrField(color, name), typeof(int));
+            {
+                Expression value = Expression.Convert(Expression.PropertyOrField(color, name), typeof(int));
+                return approximate ? Expression.Divide(Expression.Multiply(value, light), Expression.Constant(255)) : value;
+            };
             var rgb = Expression.Or(Expression.Or(
                 Expression.LeftShift(channel("R"), Expression.Constant(16)),
                 Expression.LeftShift(channel("G"), Expression.Constant(8))), channel("B"));
@@ -202,8 +274,15 @@ namespace TerrariaDSVanilla
                     indexer.GetGetMethod(true), x, y)),
                 Expression.Condition(Expression.Equal(light, Expression.Constant(0)),
                     Expression.Constant(0),
-                    Expression.Block(Expression.Assign(color, Expression.Call(colorMethod, tile)), rgb)));
+                    Expression.Block(Expression.Assign(color, getColor), rgb)));
             return Expression.Lambda<Func<object, int, int, int>>(body, map, x, y).Compile();
+        }
+
+        private static bool HasRgb(Type type)
+        {
+            if (type == null || !type.IsValueType) return false;
+            return new[] { "R", "G", "B" }.All(n =>
+                type.GetField(n, Flags) != null || type.GetProperty(n, Flags) != null);
         }
 
         // A game-free contract test verifies the by-ref color conversion and fog-of-war.
@@ -219,17 +298,34 @@ namespace TerrariaDSVanilla
             public static TestColor GetMapTileXnaColor(ref MapTile tile) =>
                 new TestColor { R = 0x12, G = (byte)tile.Type, B = 0x56 };
         }
+        public static class TestCoordinateHelper
+        {
+            public static TestColor GetMapTileColor(MapTile tile, int x, int y) =>
+                new TestColor { R = (byte)x, G = (byte)y, B = 0x56 };
+        }
+        public static class TestPaletteHelper
+        {
+            public static TestColor[] colorLookup = new[] { new TestColor { R = 0x12, G = 0x34, B = 0x56 } };
+        }
         internal static int MapSelfTest()
         {
             mapHelper = typeof(TestMapHelper);
             var reader = MakeMapReader(typeof(TestMap));
             if (reader(new TestMap(), 0, 0x34) != 0) return 1;
-            return reader(new TestMap(), 1, 0x34) == 0x123456 ? 0 : 2;
+            if (reader(new TestMap(), 1, 0x34) != 0x123456) return 2;
+            mapHelper = typeof(TestCoordinateHelper);
+            reader = MakeMapReader(typeof(TestMap));
+            if (reader(new TestMap(), 0, 0x34) != 0 || reader(new TestMap(), 0x12, 0x34) != 0x123456) return 3;
+            mapHelper = typeof(TestPaletteHelper);
+            reader = MakeMapReader(typeof(TestMap));
+            if (reader(new TestMap(), 0, 0) != 0 || reader(new TestMap(), 1, 0) != 0x123456 ||
+                reader(new TestMap(), 1, 1) != 0) return 4;
+            return 0;
         }
 
         private static void TrySendMap(object player, long now)
         {
-            if (!mapEnabled || now < nextMap) return;
+            if (!mapEnabled || mapUnsupported || now < nextMap) return;
             nextMap = now + 1000;
             try
             {
@@ -284,6 +380,7 @@ namespace TerrariaDSVanilla
             {
                 Program.Log("Map snapshot failed (inventory unaffected): " + ex);
                 nextMap = now + 10000;
+                if (ex is MissingMethodException || ex is MissingMemberException) mapUnsupported = true;
             }
         }
 
