@@ -6,9 +6,9 @@ This experimental Windows game bridge plus native Qt Linux companion targets **v
 
 - 32-bit .NET Framework launcher loads the locally installed Terraria.exe assembly, then calls the game's original entry point. No game files are redistributed or patched on disk.
 - Harmony attempts to hook the game's update method. Read-only single-player inventory, equipment, health, mana, defense and buffs sent over token-protected localhost UDP at 4 Hz.
-- No item movement, multiplayer, map (not yet implemented for vanilla), crafting, or HUD changes.
+- Experimental player-centered explored-map preview at 1 Hz (192×160 world tiles sampled every two tiles); unexplored tiles stay black. Map errors do not interrupt stats. Sampling automatically drops to 48×40 if a capture takes over 10 ms; set TERRARIADS_MAP=0 before the launcher to disable it for comparisons. No item movement, multiplayer, crafting, or HUD changes.
 - Native ARM64 Qt companion for ArmadaOS and x86_64 for desktop testing. The wrapper retains the rest of Steam's launch command and Proton selection, changing only the game executable argument when enabled.
-- **Experimental:** neither game launch under Proton nor the Harmony hook has been verified yet. Back up characters/worlds first; use a new test character/world. Steam Cloud, achievements, gamepad detection and playtime must be verified; they are not guaranteed. No extra Proton overrides required for the initial test.
+- **Experimental:** vanilla Terraria 1.4.6.2 launch and read-only inventory/equipment telemetry verified by the user on AYN Thor Max / ArmadaOS under ARM64 Proton-CachyOS 11.0. The new map feed is not yet verified on hardware. Back up characters/worlds first; use a new test character/world. Steam Cloud, achievements, gamepad detection and playtime must be verified; they are not guaranteed. No extra Proton overrides required for the initial test.
 
 ## Install on desktop Linux (CachyOS) or Thor
 
@@ -40,7 +40,7 @@ TERRARIADS_VANILLA=1 TERRARIADS_DESKTOP=1 /home/azu/Games/Terraria-DS-Steam/laun
 
 Thor (enable secondary display in Armada Control):
 ```text
-TERRARIADS_VANILLA=1 /var/home/armada/Games/Terraria-DS-Steam/launch.sh %command%
+TERRARIADS_VANILLA=1 /var/home/armada/Games/Terraria-DS-Steam/launch.sh /usr/libexec/armada/armada-game-launch %command%
 ```
 
 Preserve your existing Armada game wrapper within the command. Do not remove it. Enter a new single-player world. On desktop the companion appears as a separate window; on Thor it should appear on the secondary screen. Use TERRARIADS_SCALE=1 on desktop if the default scale of 2 is too large.
@@ -49,10 +49,11 @@ Preserve your existing Armada game wrapper within the command. Do not remove it.
 
 ```bash
 cat "$HOME/.local/share/Steam/steamapps/common/Terraria/TerrariaDS.log"
+cat ~/.local/state/terrariads-steam/launcher.log
 cat ~/.local/state/terrariads-steam/panel.log
 ```
 
-Expected sequence: launcher reports CLR/bitness, game assembly, entry point, installed update hook and first state packet. If the launcher or hook fails, send both logs. Remove the added Steam launch options to return to the original game immediately; the extra files are not used in normal launch. Do not remove shared dependencies used by other mods.
+Expected sequence: launcher reports CLR/bitness, game assembly, entry point, installed update hook and first state packet. In a world, the map should log the first explored map sent with the sampling time. If the launcher or hook fails, send both logs. Remove the added Steam launch options to return to the original game immediately; the extra files are not used in normal launch. Do not remove shared dependencies used by other mods.
 
 ## Development
 
@@ -64,6 +65,6 @@ ctest --test-dir build --output-on-failure
 dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 ```
 
-Roadmap: verify vanilla launch and telemetry on x86_64 Proton, then ARM64 Proton; add explored map, locally sourced item icons, later touchscreen inventory, crafting and optional HUD hiding. No writes to game state until the read-only milestone is tested.
+Roadmap: verify the explored map and benchmark overhead on ARM64 Proton; add locally sourced item icons, map panning and zoom, later touchscreen inventory, crafting and optional HUD hiding. No writes to game state until the read-only milestone is tested.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
