@@ -453,10 +453,56 @@ namespace TerrariaDSVanilla
             return 0;
         }
 
-        // A request changes only the companion's map viewport, never the game or its camera.
-        private static void ReadMapRequests(long now)
+        private static string[] TooltipLines(object item)
         {
-            if (socket == null) return;
+            var tooltip = Read(item, "ToolTip");
+            if (tooltip == null) return new string[0];
+            var getLine = tooltip.GetType().GetMethod("GetLine", Flags, null, new[] { typeof(int) }, null);
+            if (getLine == null) return new string[0];
+            int count = Math.Min(30, Int(Read(tooltip, "Lines")));
+            var lines = new List<string>(Math.Max(0, count));
+            for (int i = 0; i < count; i++)
+            {
+                string line = Str(getLine.Invoke(tooltip, new object[] { i }));
+                if (!string.IsNullOrWhiteSpace(line)) lines.Add(line);
+            }
+            return lines.ToArray();
+        }
+
+        private static void SendItemDetails(object player, Dictionary<string, object> request)
+        {
+            string container = Str(request["container"]);
+            if (container != "inventory" && container != "armor" && container != "dye") return;
+            int id = Int(request["requestId"]), index = Int(request["slot"]), type = Int(request["type"]);
+            string name = Str(request["name"]);
+            var slots = Read(player, container) as Array;
+            if (id <= 0 || type <= 0 || slots == null || index < 0 || index >= slots.Length) return;
+            var item = slots.GetValue(index);
+            if (Int(Read(item, "type")) != type || Str(Read(item, "Name")) != name || Int(Read(item, "stack")) <= 0)
+            {
+                SendPacket(new { version = 1, kind = "item_details", token, requestId = id, changed = true });
+                return;
+            }
+
+            // These are intrinsic item values, before player bonuses.
+            string[] lines;
+            try { lines = TooltipLines(item); }
+            catch (Exception ex) when (ex is TargetInvocationException || ex is AmbiguousMatchException)
+            {
+                lines = new string[0];
+            }
+            SendPacket(new { version = 1, kind = "item_details", token, requestId = id, lines,
+                damage = Int(Read(item, "damage")), defense = Int(Read(item, "defense")),
+                mana = Int(Read(item, "mana")),
+                healLife = Int(Read(item, "healLife")), healMana = Int(Read(item, "healMana")),
+                pick = Int(Read(item, "pick")), axe = Int(Read(item, "axe")) * 5, hammer = Int(Read(item, "hammer")),
+                accessory = Bool(Read(item, "accessory")), material = Bool(Read(item, "material")),
+                consumable = Bool(Read(item, "consumable")) });
+        }
+
+        // A request changes only the companion's map viewport, never the game or its camera.
+        private static void ReadPanelRequests(object player, long now)
+        {
             var buffer = RequestBuffer;
             for (int i = 0; i < 8 && socket.Available > 0; i++)
             {
@@ -469,8 +515,14 @@ namespace TerrariaDSVanilla
                         continue;
                     var obj = Json.Deserialize<Dictionary<string, object>>(System.Text.Encoding.UTF8.GetString(buffer, 0, length));
                     if (obj == null || !obj.ContainsKey("token") || Str(obj["token"]) != token ||
-                        !obj.ContainsKey("kind") || Str(obj["kind"]) != "map_view" ||
+                        !obj.TryGetValue("kind", out object kind) ||
                         !obj.ContainsKey("version") || Int(obj["version"]) != 1) continue;
+                    if (Str(kind) == "item_inspect")
+                    {
+                        SendItemDetails(player, obj);
+                        continue;
+                    }
+                    if (Str(kind) != "map_view" || !mapEnabled || mapUnsupported) continue;
                     string mode = Str(obj["mode"]);
                     if (mode != "overview" && mode != "follow" && mode != "manual") continue;
                     int seq = Int(obj["seq"]);
@@ -504,7 +556,7 @@ namespace TerrariaDSVanilla
             Inventory.Reset(); Equipment.Reset(); Dyes.Reset(); BuffNames.Clear();
         }
 
-        private static void SendMapPacket(object payload)
+        private static void SendPacket(object payload)
         {
             byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(payload));
             if (bytes.Length <= 60000 && socket != null) socket.SendTo(bytes, destination);
@@ -523,7 +575,7 @@ namespace TerrariaDSVanilla
             var frame = job.Frame;
             if (!binaryPatches)
             {
-                SendMapPacket(new { version = 1, kind = "map_patch", token, width = job.Width, height = job.Height,
+                SendPacket(new { version = 1, kind = "map_patch", token, width = job.Width, height = job.Height,
                     pixels = Convert.ToBase64String(job.Pixels), patchX = job.X, patchY = job.Y,
                     seq = frame.Sequence, generation = frame.Generation, patchIndex = frame.PatchIndex });
                 return;
@@ -593,7 +645,6 @@ namespace TerrariaDSVanilla
             if (!mapEnabled || mapUnsupported) return;
             try
             {
-                ReadMapRequests(now);
                 if (!viewActive || now < nextMap) return;
                 var map = Static("Map");
                 if (map == null) return;
@@ -601,7 +652,7 @@ namespace TerrariaDSVanilla
                 if (worldWidth <= 0 || worldHeight <= 0) return;
                 mapPlayerX = px; mapPlayerY = py;
                 // Marker is independent of the map artwork.
-                SendMapPacket(new { version = 1, kind = "map_pos", token, playerX = px, playerY = py });
+                SendPacket(new { version = 1, kind = "map_pos", token, playerX = px, playerY = py });
                 if (mapPixel == null) mapPixel = MakeMapReader(map.GetType());
                 if (mapFrame != null && !ReferenceEquals(mapFrame.Map, map)) { mapFrame = null; mapJob = null; }
                 int overviewStep = Math.Max((worldWidth + MapWidth - 1) / MapWidth,
@@ -777,7 +828,7 @@ namespace TerrariaDSVanilla
                 if (job.Index < job.Width * job.Height) return;
                 if (job.Preview)
                 {
-                    SendMapPacket(new { version = 1, kind = "map", token, width = job.Width, height = job.Height,
+                    SendPacket(new { version = 1, kind = "map", token, width = job.Width, height = job.Height,
                         pixels = Convert.ToBase64String(job.Pixels), x = (mapPlayerX-f.Left)*(double)f.Width/f.SpanX,
                         y = (mapPlayerY-f.Top)*(double)f.Height/f.SpanY, originX = f.Left, originY = f.Top,
                         step = f.Step, spanX = f.SpanX, spanY = f.SpanY, detailWidth = f.DetailW, detailHeight = f.DetailH,
@@ -879,6 +930,7 @@ namespace TerrariaDSVanilla
                     if (socket == null) socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
                     socket.SendTo(bytes, destination);
                     if (!first) { first = true; Program.Log("First state packet sent"); }
+                    ReadPanelRequests(player, now);
                     TrySendMap(tileX, tileY, now);
                 }
             }

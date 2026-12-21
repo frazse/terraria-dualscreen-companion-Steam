@@ -261,6 +261,7 @@ protected:
 class ItemGrid : public QWidget {
     bool equipment;
     int selected=-1, inspected=-1;
+    QPushButton *details;
     QHash<int,QJsonObject> items;
     std::function<QImage(const QString&,int)> icon;
 
@@ -309,7 +310,12 @@ protected:
         if(e->button()!=Qt::LeftButton || !area.contains(e->position().toPoint())) return;
         const auto pos=e->position()-area.topLeft();
         inspected=slotAt(int(pos.y()*rows()/area.height()),int(pos.x()*columns()/area.width()));
+        details->setVisible(items.contains(inspected));
         update(); e->accept();
+    }
+    void resizeEvent(QResizeEvent *) override {
+        const int buttonWidth=qMax(90,details->sizeHint().width());
+        details->setGeometry(width()-buttonWidth-4,height()-34,buttonWidth,30);
     }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
@@ -377,11 +383,21 @@ protected:
             if(item.value("stack").toInt()>1) detail+=QString(" ×%1").arg(item.value("stack").toInt());
             if(item.value("favorite").toBool()) detail+=" ★";
         }
-        p.drawText(QRect(6,height()-34,width()-12,30),Qt::AlignVCenter,
-            fontMetrics().elidedText(detail,Qt::ElideRight,width()-12));
+        const int available=details->isHidden() ? width()-12 : details->x()-12;
+        p.drawText(QRect(6,height()-34,available,30),Qt::AlignVCenter,
+            fontMetrics().elidedText(detail,Qt::ElideRight,available));
     }
 public:
-    ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {}
+    std::function<void(const QString&,const QJsonObject&,const QString&)> onDetails;
+    ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {
+        details=new QPushButton("Details",this);
+        details->hide();
+        connect(details,&QPushButton::clicked,this,[this]{
+            const auto item=items.value(inspected);
+            if(!item.isEmpty() && onDetails)
+                onDetails(equipment ? (inspected>=20 ? "dye" : "armor") : "inventory",item,label(inspected));
+        });
+    }
     void setItems(const QJsonArray &data, int activeSlot=-1, const QJsonArray &dyes={}) {
         QHash<int,QJsonObject> next;
         for(auto v:data) {
@@ -396,9 +412,10 @@ public:
         }
         if(items==next && selected==activeSlot) return;
         items=std::move(next); selected=activeSlot;
+        details->setVisible(items.contains(inspected));
         update();
     }
-    void reset() { inspected=-1; setItems({}); update(); }
+    void reset() { inspected=-1; details->hide(); setItems({}); update(); }
 };
 
 class Panel : public QWidget {
@@ -428,6 +445,66 @@ class Panel : public QWidget {
         const QImage image=readTerrariaTexture(QDir(images).filePath(key+".xnb"));
         icons.insert(key,new QImage(image),qMax(256, int(image.sizeInBytes())));
         return image;
+    }
+    QWidget *detailsPage=nullptr;
+    QTextBrowser *detailText=nullptr;
+    int inspectionRequest=0;
+    void inspect(const QString &container,const QJsonObject &item,const QString &slot) {
+        if(!gamePort) return;
+        if(!detailsPage) {
+            detailsPage=new QWidget(this);
+            auto *layout=new QVBoxLayout(detailsPage);
+            detailText=new QTextBrowser;
+            detailText->setOpenLinks(false);
+            QScroller::grabGesture(detailText->viewport(),QScroller::TouchGesture);
+            layout->addWidget(detailText,1);
+            auto *close=new QPushButton("Back to slots");
+            close->setMinimumHeight(36);
+            layout->addWidget(close);
+            connect(close,&QPushButton::clicked,detailsPage,&QWidget::hide);
+        }
+        const QString name=item.value("name").toString();
+        detailText->setPlainText(name+"\n"+slot+"\n\nLoading item details…");
+        detailsPage->setGeometry(rect());
+        detailsPage->raise();
+        detailsPage->show();
+        const int id=++inspectionRequest;
+        auto request=QJsonObject{{"version",1},{"kind","item_inspect"},{"token",token},
+            {"requestId",id},{"container",container},{"slot",item.value("slot")},
+            {"type",item.value("type")},{"name",name}};
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+        detailText->setProperty("itemHeading",name+"\n"+slot+QString(" · ×%1").arg(item.value("stack").toInt()));
+        detailText->setProperty("waiting",true);
+        QTimer::singleShot(1500,this,[this,id]{
+            if(inspectionRequest==id && detailsPage->isVisible() && detailText->property("waiting").toBool())
+                detailText->setPlainText(detailText->property("itemHeading").toString()+"\n\nItem details unavailable. Tap Back to try again.");
+        });
+    }
+    void showItemDetails(const QJsonObject &obj) {
+        if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
+        detailText->setProperty("waiting",false);
+        QStringList sections{detailText->property("itemHeading").toString()};
+        if(obj.value("changed").toBool()) {
+            sections.append("The item in this slot changed. Go back and select it again.");
+        } else {
+            QStringList stats;
+            const auto add=[&](const char *key,const QString &label) {
+                if(const int value=obj.value(key).toInt(); value>0) stats.append(label.arg(value));
+            };
+            add("damage","%1 base damage"); add("defense","%1 defense"); add("mana","%1 mana cost");
+            add("healLife","Restores %1 life"); add("healMana","Restores %1 mana");
+            add("pick","%1% pickaxe power"); add("axe","%1% axe power"); add("hammer","%1% hammer power");
+            if(obj.value("accessory").toBool()) stats.append("Accessory");
+            if(obj.value("material").toBool()) stats.append("Material");
+            if(obj.value("consumable").toBool()) stats.append("Consumable");
+            if(!stats.isEmpty()) sections.append(stats.join('\n'));
+            QStringList description;
+            for(const auto line:obj.value("lines").toArray()) description.append(line.toString());
+            if(!description.isEmpty()) sections.append(description.join('\n'));
+            if(sections.size()==1) sections.append("No additional item details.");
+        }
+        detailText->setPlainText(sections.join("\n\n"));
+        detailText->verticalScrollBar()->setValue(0);
     }
     void refreshItems() {
         if(inventory->isVisible()) inventory->setItems(inventoryData,selected);
@@ -509,6 +586,8 @@ class Panel : public QWidget {
         location->setText(where);
         refreshBuffs(obj);
     }
+protected:
+    void resizeEvent(QResizeEvent *) override { if(detailsPage) detailsPage->setGeometry(rect()); }
 public:
     Panel(quint16 port, QString session) : token(std::move(session)), patchSignature("TDP\x01"+token.toUtf8()) {
         setWindowTitle("Terraria Dual Screen Steam");
@@ -555,6 +634,10 @@ public:
         auto *tabs = new QTabWidget;
         auto load=[this](const QString &kind,int type){return loadIcon(kind,type);};
         inventory = new ItemGrid(false,load); gear = new ItemGrid(true,load); map = new MapView;
+        const auto inspectSlot=[this](const QString &container,const QJsonObject &item,const QString &slot){
+            inspect(container,item,slot);
+        };
+        inventory->onDetails=inspectSlot; gear->onDetails=inspectSlot;
         map->onRequest=[this]{sendMapRequest();};
         auto *mapPage=new QWidget;
         auto *mapLayout=new QVBoxLayout(mapPage);
@@ -604,11 +687,14 @@ public:
                 else if (connected && obj.value("kind").toString() == "map") map->accept(obj);
                 else if (connected && obj.value("kind").toString() == "map_patch") map->acceptPatch(obj);
                 else if (connected && obj.value("kind").toString() == "map_pos") map->position(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="item_details")
+                    showItemDetails(obj);
             }
         });
         connect(&watchdog, &QTimer::timeout, this, [this] {
             if (connected && age.elapsed() > 3500) {
                 connected = false; gamePort=0; mapRequestAge.invalidate();
+                if(detailsPage) detailsPage->hide();
                 status->setText("Waiting for single-player world...");
                 header->setText("Terraria Dual Screen");
                 stats->setText("Defense —"); refreshBuffs({});
