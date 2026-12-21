@@ -107,14 +107,26 @@ namespace TerrariaDSVanilla
         private static string viewMode = "overview";
         private static int viewX, viewY, viewStep = 2, viewSequence;
         private static MapJob mapJob;
-        private const int MapWidth = 120, MapHeight = 100;
-        private sealed class MapJob
+        private static MapFrame mapFrame;
+        private static bool viewActive;
+        private static int generation, mapPlayerX, mapPlayerY;
+        private const int MapWidth = 120, MapHeight = 100, DetailWidth = 480, DetailHeight = 400, PatchSize = 32;
+        private sealed class MapFrame
         {
             public object Map;
-            public int Width, Height, Step, Left, Top, PlayerX, PlayerY, WorldWidth, WorldHeight, Sequence, Index;
+            public int Width, Height, DetailW, DetailH, Step, Left, Top, SpanX, SpanY, WorldWidth, WorldHeight, Sequence, Generation;
             public string Mode;
+            public bool PreviewSent;
+            public int PatchIndex;
+            public List<int> Patches;
+            public long RefreshAt, Started;
+        }
+        private sealed class MapJob
+        {
+            public MapFrame Frame;
+            public int Width, Height, X, Y, Index;
+            public bool Preview;
             public byte[] Pixels;
-            public long Started;
         }
         private static Func<object, int, int, int> mapPixel;
         private static Type mapHelper;
@@ -361,7 +373,9 @@ namespace TerrariaDSVanilla
                     viewX = Math.Max(0, Math.Min(20000, Int(obj["centerX"])));
                     viewY = Math.Max(0, Math.Min(20000, Int(obj["centerY"])));
                     viewStep = Math.Max(1, Math.Min(128, Int(obj["step"])));
+                    viewActive = !obj.ContainsKey("active") || Bool(obj["active"]);
                     mapJob = null;
+                    mapFrame = null;
                     nextMap = now;
                 }
                 catch (Exception) { /* malformed or oversized local datagram, ignore */ }
@@ -371,10 +385,18 @@ namespace TerrariaDSVanilla
         private static void ResetMapView()
         {
             mapJob = null;
+            mapFrame = null;
             nextMap = 0;
             viewMode = "overview";
             viewSequence = 0;
             viewStep = 2;
+            viewActive = false;
+        }
+
+        private static void SendMapPacket(object payload)
+        {
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(payload));
+            if (bytes.Length <= 60000 && socket != null) socket.SendTo(bytes, destination);
         }
 
         private static void TrySendMap(object player, long now)
@@ -383,7 +405,7 @@ namespace TerrariaDSVanilla
             try
             {
                 ReadMapRequests(now);
-                if (mapJob != null || now < nextMap) return;
+                if (!viewActive || now < nextMap) return;
                 var map = Static("Map");
                 if (map == null) return;
                 int worldWidth = Int(Static("maxTilesX")), worldHeight = Int(Static("maxTilesY"));
@@ -392,94 +414,156 @@ namespace TerrariaDSVanilla
                 if (center == null) throw new MissingMemberException("Player.Center");
                 int px = (int)(Convert.ToSingle(Read(center, "X")) / 16f);
                 int py = (int)(Convert.ToSingle(Read(center, "Y")) / 16f);
+                mapPlayerX = px; mapPlayerY = py;
+                // Marker is independent of the map artwork.
+                SendMapPacket(new { version = 1, kind = "map_pos", token, playerX = px, playerY = py });
                 if (mapPixel == null) mapPixel = MakeMapReader(map.GetType());
+                if (mapFrame != null && !ReferenceEquals(mapFrame.Map, map)) { mapFrame = null; mapJob = null; }
                 int overviewStep = Math.Max((worldWidth + MapWidth - 1) / MapWidth,
                     (worldHeight + MapHeight - 1) / MapHeight);
                 int step = viewMode == "overview" ? overviewStep : Math.Min(overviewStep, Math.Max(1, viewStep));
-                int width = Math.Min(MapWidth, (worldWidth + step - 1) / step);
-                int height = Math.Min(MapHeight, (worldHeight + step - 1) / step);
+                int spanX = viewMode == "overview" ? worldWidth : Math.Min(worldWidth, MapWidth * step);
+                int spanY = viewMode == "overview" ? worldHeight : Math.Min(worldHeight, MapHeight * step);
                 int cx = viewMode == "follow" ? px : viewX;
                 int cy = viewMode == "follow" ? py : viewY;
-                int left = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldWidth - width * step, cx - width * step / 2));
-                int top = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldHeight - height * step, cy - height * step / 2));
-                mapJob = new MapJob { Map = map, Width = width, Height = height, Step = step, Left = left,
-                    Top = top, PlayerX = px, PlayerY = py, WorldWidth = worldWidth, WorldHeight = worldHeight,
-                    Sequence = viewSequence, Mode = viewMode, Pixels = new byte[width * height * 3], Started = now };
+                int left = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldWidth - spanX, cx - spanX / 2));
+                int top = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldHeight - spanY, cy - spanY / 2));
+                // Keep the frame still while the player is within its central half.
+                // This lets high-resolution detail finish without restarting each step.
+                if (mapFrame != null && viewMode == "follow" &&
+                    (px < mapFrame.Left + spanX / 4 || px > mapFrame.Left + spanX * 3 / 4 ||
+                     py < mapFrame.Top + spanY / 4 || py > mapFrame.Top + spanY * 3 / 4) &&
+                    (left != mapFrame.Left || top != mapFrame.Top))
+                { mapFrame = null; mapJob = null; }
+                if (mapFrame == null)
+                {
+                    int detailStep = Math.Max(1, Math.Max((spanX + DetailWidth - 1) / DetailWidth,
+                        (spanY + DetailHeight - 1) / DetailHeight));
+                    var frame = new MapFrame { Map = map, Width = Math.Min(MapWidth, (spanX + step - 1) / step),
+                        Height = Math.Min(MapHeight, (spanY + step - 1) / step),
+                        DetailW = (spanX + detailStep - 1) / detailStep, DetailH = (spanY + detailStep - 1) / detailStep,
+                        Step = step, Left = left, Top = top, SpanX = spanX, SpanY = spanY,
+                        WorldWidth = worldWidth, WorldHeight = worldHeight, Mode = viewMode,
+                        Sequence = viewSequence, Generation = ++generation, Started = now };
+                    int cols = (frame.DetailW + PatchSize - 1) / PatchSize;
+                    int rows = (frame.DetailH + PatchSize - 1) / PatchSize;
+                    // Refine from the player (or viewport center) outward.
+                    double focusX = Math.Max(0, Math.Min(frame.DetailW, (px - left) * (double)frame.DetailW / spanX));
+                    double focusY = Math.Max(0, Math.Min(frame.DetailH, (py - top) * (double)frame.DetailH / spanY));
+                    if (viewMode == "manual") { focusX = frame.DetailW / 2.0; focusY = frame.DetailH / 2.0; }
+                    frame.Patches = Enumerable.Range(0, cols * rows).OrderBy(n =>
+                    {
+                        double dx = (n % cols + 0.5) * PatchSize - focusX, dy = (n / cols + 0.5) * PatchSize - focusY;
+                        return dx*dx + dy*dy;
+                    }).ToList();
+                    mapFrame = frame;
+                }
+                ScheduleMapJob(now);
             }
             catch (Exception ex) { MapFailure(ex, now); }
+        }
+
+        private static void ScheduleMapJob(long now)
+        {
+            var f = mapFrame;
+            if (f == null || mapJob != null || !viewActive) return;
+            if (f.PreviewSent && f.PatchIndex >= f.Patches.Count)
+            {
+                if (now < f.RefreshAt) return;
+                f.PreviewSent = false;
+                f.PatchIndex = 0;
+            }
+            if (!f.PreviewSent)
+            {
+                mapJob = new MapJob { Frame = f, Preview = true, Width = f.Width, Height = f.Height,
+                    Pixels = new byte[f.Width * f.Height * 3] };
+                return;
+            }
+            int cols = (f.DetailW + PatchSize - 1) / PatchSize;
+            int n = f.Patches[f.PatchIndex++];
+            int x = (n % cols) * PatchSize, y = (n / cols) * PatchSize;
+            int w = Math.Min(PatchSize, f.DetailW - x), h = Math.Min(PatchSize, f.DetailH - y);
+            mapJob = new MapJob { Frame = f, X = x, Y = y, Width = w, Height = h, Pixels = new byte[w*h*3] };
         }
 
         private static void MapFailure(Exception ex, long now)
         {
             Program.Log("Map snapshot failed (inventory unaffected): " + ex);
             mapJob = null;
+            mapFrame = null;
             nextMap = now + 10000;
             if (ex is MissingMethodException || ex is MissingMemberException) mapUnsupported = true;
         }
 
-        private static int Sample(MapJob job, int x, int y)
+        private static int Sample(MapFrame f, int x, int y)
         {
-            if (x < 0 || y < 0 || x >= job.WorldWidth || y >= job.WorldHeight) return 0;
-            return mapPixel(job.Map, x, y);
+            if (x < f.Left || y < f.Top || x >= f.Left + f.SpanX || y >= f.Top + f.SpanY) return 0;
+            return mapPixel(f.Map, x, y);
         }
 
-        // Divide the scan over game updates, targeting ~1.5 ms of sampling per update.
+        // Scan in small bounded batches, publishing preview then detail patches.
         private static void PumpMap(long now)
         {
             var job = mapJob;
             if (job == null) return;
+            var f = job.Frame;
             try
             {
                 if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0 ||
-                    !ReferenceEquals(job.Map, Static("Map"))) { ResetMapView(); return; }
+                    !ReferenceEquals(f.Map, Static("Map"))) { ResetMapView(); return; }
                 long start = Stopwatch.GetTimestamp();
                 long budget = Math.Max(1, Stopwatch.Frequency * 15 / 10000);
-                int end = Math.Min(job.Width * job.Height, job.Index + 512);
+                int end = Math.Min(job.Width * job.Height, job.Index + 768);
+                int fullW = job.Preview ? f.Width : f.DetailW, fullH = job.Preview ? f.Height : f.DetailH;
+                int q = Math.Min(f.SpanX / fullW, f.SpanY / fullH) / 4;
                 while (job.Index < end)
                 {
-                    int ix = job.Index % job.Width, iy = job.Index / job.Width;
-                    int x = job.Left + ix * job.Step, y = job.Top + iy * job.Step;
-                    int wx = Math.Min(job.WorldWidth - 1, x + job.Step / 2);
-                    int wy = Math.Min(job.WorldHeight - 1, y + job.Step / 2);
-                    int rgb = Sample(job, wx, wy);
-                    // Coarse world overview: try four extra locations if the center is dark.
-                    // This is a sampled overview, not an exact full-resolution image.
-                    if (rgb == 0 && job.Step >= 16)
+                    int ix = job.X + job.Index % job.Width, iy = job.Y + job.Index / job.Width;
+                    int wx = f.Left + (int)((ix + 0.5) * f.SpanX / fullW);
+                    int wy = f.Top + (int)((iy + 0.5) * f.SpanY / fullH);
+                    int rgb = Sample(f, wx, wy);
+                    if (rgb == 0 && q >= 4)
                     {
-                        int q = job.Step / 4;
-                        rgb = Sample(job, wx-q, wy-q);
-                        if (rgb == 0) rgb = Sample(job, wx+q, wy-q);
-                        if (rgb == 0) rgb = Sample(job, wx-q, wy+q);
-                        if (rgb == 0) rgb = Sample(job, wx+q, wy+q);
+                        rgb = Sample(f, wx-q, wy-q);
+                        if (rgb == 0) rgb = Sample(f, wx+q, wy-q);
+                        if (rgb == 0) rgb = Sample(f, wx-q, wy+q);
+                        if (rgb == 0) rgb = Sample(f, wx+q, wy+q);
                     }
                     int offset = job.Index * 3;
                     job.Pixels[offset] = (byte)(rgb >> 16);
-                    job.Pixels[offset + 1] = (byte)(rgb >> 8);
-                    job.Pixels[offset + 2] = (byte)rgb;
+                    job.Pixels[offset+1] = (byte)(rgb >> 8);
+                    job.Pixels[offset+2] = (byte)rgb;
                     job.Index++;
                     if (job.Index % 16 == 0 && Stopwatch.GetTimestamp() - start >= budget) break;
                 }
                 if (job.Index < job.Width * job.Height) return;
-                var payload = new { version = 1, kind = "map", token, width = job.Width, height = job.Height,
-                    pixels = Convert.ToBase64String(job.Pixels),
-                    x = (job.PlayerX - job.Left) / (double)job.Step,
-                    y = (job.PlayerY - job.Top) / (double)job.Step,
-                    originX = job.Left, originY = job.Top, step = job.Step,
-                    worldWidth = job.WorldWidth, worldHeight = job.WorldHeight,
-                    playerX = job.PlayerX, playerY = job.PlayerY, seq = job.Sequence, mode = job.Mode };
-                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(payload));
-                if (bytes.Length <= 60000 && socket != null)
+                if (job.Preview)
                 {
-                    socket.SendTo(bytes, destination);
+                    SendMapPacket(new { version = 1, kind = "map", token, width = job.Width, height = job.Height,
+                        pixels = Convert.ToBase64String(job.Pixels), x = (mapPlayerX-f.Left)*(double)f.Width/f.SpanX,
+                        y = (mapPlayerY-f.Top)*(double)f.Height/f.SpanY, originX = f.Left, originY = f.Top,
+                        step = f.Step, spanX = f.SpanX, spanY = f.SpanY, detailWidth = f.DetailW, detailHeight = f.DetailH,
+                        worldWidth = f.WorldWidth, worldHeight = f.WorldHeight, playerX = mapPlayerX,
+                        playerY = mapPlayerY, seq = f.Sequence, mode = f.Mode, generation = f.Generation,
+                        patchCount = f.Patches.Count });
+                    f.PreviewSent = true;
                     if (!firstMap)
                     {
                         firstMap = true;
-                        Program.Log("First explored map sent; " + job.Width + "x" + job.Height +
-                            ", step " + job.Step + ", mode " + job.Mode + ", scanned over " + (now-job.Started) + " ms");
+                        Program.Log("First explored map sent; preview " + f.Width + "x" + f.Height +
+                            ", detail " + f.DetailW + "x" + f.DetailH + ", mode " + f.Mode);
                     }
                 }
+                else
+                {
+                    SendMapPacket(new { version = 1, kind = "map_patch", token, width = job.Width, height = job.Height,
+                        pixels = Convert.ToBase64String(job.Pixels), patchX = job.X, patchY = job.Y,
+                        seq = f.Sequence, generation = f.Generation, patchIndex = f.PatchIndex - 1 });
+                    if (f.PatchIndex >= f.Patches.Count) f.RefreshAt = now + (f.Mode == "overview" ? 5000 : 2000);
+                }
                 mapJob = null;
-                nextMap = now + 1000;
+                // Continue on the next game update, never scan another batch in this one.
+                ScheduleMapJob(now);
             }
             catch (Exception ex) { MapFailure(ex, now); }
         }
