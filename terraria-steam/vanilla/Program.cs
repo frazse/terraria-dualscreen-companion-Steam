@@ -103,10 +103,21 @@ namespace TerrariaDSVanilla
         private static string token;
         private static long next;
         private static long nextMap;
-        private static bool firstMap, coarseMap, mapEnabled, mapUnsupported;
+        private static bool firstMap, mapEnabled, mapUnsupported;
+        private static string viewMode = "overview";
+        private static int viewX, viewY, viewStep = 2, viewSequence;
+        private static MapJob mapJob;
+        private const int MapWidth = 120, MapHeight = 100;
+        private sealed class MapJob
+        {
+            public object Map;
+            public int Width, Height, Step, Left, Top, PlayerX, PlayerY, WorldWidth, WorldHeight, Sequence, Index;
+            public string Mode;
+            public byte[] Pixels;
+            public long Started;
+        }
         private static Func<object, int, int, int> mapPixel;
         private static Type mapHelper;
-        private const int MapWidth = 96, MapHeight = 80, MapStep = 2;
         private static bool first;
 
         internal static bool Configure()
@@ -323,12 +334,56 @@ namespace TerrariaDSVanilla
             return 0;
         }
 
+        // A request changes only the companion's map viewport, never the game or its camera.
+        private static void ReadMapRequests(long now)
+        {
+            if (socket == null) return;
+            var buffer = new byte[1024];
+            for (int i = 0; i < 8 && socket.Available > 0; i++)
+            {
+                EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                try
+                {
+                    int length = socket.ReceiveFrom(buffer, ref remote);
+                    var sender = remote as IPEndPoint;
+                    if (sender == null || !sender.Address.Equals(IPAddress.Loopback) || sender.Port != destination.Port)
+                        continue;
+                    var obj = Json.Deserialize<Dictionary<string, object>>(System.Text.Encoding.UTF8.GetString(buffer, 0, length));
+                    if (obj == null || !obj.ContainsKey("token") || Str(obj["token"]) != token ||
+                        !obj.ContainsKey("kind") || Str(obj["kind"]) != "map_view" ||
+                        !obj.ContainsKey("version") || Int(obj["version"]) != 1) continue;
+                    string mode = Str(obj["mode"]);
+                    if (mode != "overview" && mode != "follow" && mode != "manual") continue;
+                    int seq = Int(obj["seq"]);
+                    if (seq <= viewSequence || seq > 1000000000) continue;
+                    viewMode = mode;
+                    viewSequence = seq;
+                    viewX = Math.Max(0, Math.Min(20000, Int(obj["centerX"])));
+                    viewY = Math.Max(0, Math.Min(20000, Int(obj["centerY"])));
+                    viewStep = Math.Max(1, Math.Min(128, Int(obj["step"])));
+                    mapJob = null;
+                    nextMap = now;
+                }
+                catch (Exception) { /* malformed or oversized local datagram, ignore */ }
+            }
+        }
+
+        private static void ResetMapView()
+        {
+            mapJob = null;
+            nextMap = 0;
+            viewMode = "overview";
+            viewSequence = 0;
+            viewStep = 2;
+        }
+
         private static void TrySendMap(object player, long now)
         {
-            if (!mapEnabled || mapUnsupported || now < nextMap) return;
-            nextMap = now + 1000;
+            if (!mapEnabled || mapUnsupported) return;
             try
             {
+                ReadMapRequests(now);
+                if (mapJob != null || now < nextMap) return;
                 var map = Static("Map");
                 if (map == null) return;
                 int worldWidth = Int(Static("maxTilesX")), worldHeight = Int(Static("maxTilesY"));
@@ -338,25 +393,80 @@ namespace TerrariaDSVanilla
                 int px = (int)(Convert.ToSingle(Read(center, "X")) / 16f);
                 int py = (int)(Convert.ToSingle(Read(center, "Y")) / 16f);
                 if (mapPixel == null) mapPixel = MakeMapReader(map.GetType());
-                int width = coarseMap ? MapWidth / 2 : MapWidth;
-                int height = coarseMap ? MapHeight / 2 : MapHeight;
-                int step = coarseMap ? MapStep * 2 : MapStep;
-                int left = px - width / 2 * step, top = py - height / 2 * step;
-                var pixels = new byte[width * height * 3];
-                var timer = Stopwatch.StartNew();
-                for (int y = 0; y < height; y++)
-                for (int x = 0; x < width; x++)
+                int overviewStep = Math.Max((worldWidth + MapWidth - 1) / MapWidth,
+                    (worldHeight + MapHeight - 1) / MapHeight);
+                int step = viewMode == "overview" ? overviewStep : Math.Min(overviewStep, Math.Max(1, viewStep));
+                int width = Math.Min(MapWidth, (worldWidth + step - 1) / step);
+                int height = Math.Min(MapHeight, (worldHeight + step - 1) / step);
+                int cx = viewMode == "follow" ? px : viewX;
+                int cy = viewMode == "follow" ? py : viewY;
+                int left = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldWidth - width * step, cx - width * step / 2));
+                int top = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldHeight - height * step, cy - height * step / 2));
+                mapJob = new MapJob { Map = map, Width = width, Height = height, Step = step, Left = left,
+                    Top = top, PlayerX = px, PlayerY = py, WorldWidth = worldWidth, WorldHeight = worldHeight,
+                    Sequence = viewSequence, Mode = viewMode, Pixels = new byte[width * height * 3], Started = now };
+            }
+            catch (Exception ex) { MapFailure(ex, now); }
+        }
+
+        private static void MapFailure(Exception ex, long now)
+        {
+            Program.Log("Map snapshot failed (inventory unaffected): " + ex);
+            mapJob = null;
+            nextMap = now + 10000;
+            if (ex is MissingMethodException || ex is MissingMemberException) mapUnsupported = true;
+        }
+
+        private static int Sample(MapJob job, int x, int y)
+        {
+            if (x < 0 || y < 0 || x >= job.WorldWidth || y >= job.WorldHeight) return 0;
+            return mapPixel(job.Map, x, y);
+        }
+
+        // Divide the scan over game updates, targeting ~1.5 ms of sampling per update.
+        private static void PumpMap(long now)
+        {
+            var job = mapJob;
+            if (job == null) return;
+            try
+            {
+                if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0 ||
+                    !ReferenceEquals(job.Map, Static("Map"))) { ResetMapView(); return; }
+                long start = Stopwatch.GetTimestamp();
+                long budget = Math.Max(1, Stopwatch.Frequency * 15 / 10000);
+                int end = Math.Min(job.Width * job.Height, job.Index + 512);
+                while (job.Index < end)
                 {
-                    int wx = left + x * step, wy = top + y * step;
-                    if (wx < 0 || wy < 0 || wx >= worldWidth || wy >= worldHeight) continue;
-                    int rgb = mapPixel(map, wx, wy);
-                    int offset = (y * width + x) * 3;
-                    pixels[offset] = (byte)(rgb >> 16);
-                    pixels[offset + 1] = (byte)(rgb >> 8);
-                    pixels[offset + 2] = (byte)rgb;
+                    int ix = job.Index % job.Width, iy = job.Index / job.Width;
+                    int x = job.Left + ix * job.Step, y = job.Top + iy * job.Step;
+                    int wx = Math.Min(job.WorldWidth - 1, x + job.Step / 2);
+                    int wy = Math.Min(job.WorldHeight - 1, y + job.Step / 2);
+                    int rgb = Sample(job, wx, wy);
+                    // Coarse world overview: try four extra locations if the center is dark.
+                    // This is a sampled overview, not an exact full-resolution image.
+                    if (rgb == 0 && job.Step >= 16)
+                    {
+                        int q = job.Step / 4;
+                        rgb = Sample(job, wx-q, wy-q);
+                        if (rgb == 0) rgb = Sample(job, wx+q, wy-q);
+                        if (rgb == 0) rgb = Sample(job, wx-q, wy+q);
+                        if (rgb == 0) rgb = Sample(job, wx+q, wy+q);
+                    }
+                    int offset = job.Index * 3;
+                    job.Pixels[offset] = (byte)(rgb >> 16);
+                    job.Pixels[offset + 1] = (byte)(rgb >> 8);
+                    job.Pixels[offset + 2] = (byte)rgb;
+                    job.Index++;
+                    if (job.Index % 16 == 0 && Stopwatch.GetTimestamp() - start >= budget) break;
                 }
-                var payload = new { version = 1, kind = "map", token, width, height,
-                    pixels = Convert.ToBase64String(pixels), x = width / 2, y = height / 2 };
+                if (job.Index < job.Width * job.Height) return;
+                var payload = new { version = 1, kind = "map", token, width = job.Width, height = job.Height,
+                    pixels = Convert.ToBase64String(job.Pixels),
+                    x = (job.PlayerX - job.Left) / (double)job.Step,
+                    y = (job.PlayerY - job.Top) / (double)job.Step,
+                    originX = job.Left, originY = job.Top, step = job.Step,
+                    worldWidth = job.WorldWidth, worldHeight = job.WorldHeight,
+                    playerX = job.PlayerX, playerY = job.PlayerY, seq = job.Sequence, mode = job.Mode };
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(payload));
                 if (bytes.Length <= 60000 && socket != null)
                 {
@@ -364,34 +474,26 @@ namespace TerrariaDSVanilla
                     if (!firstMap)
                     {
                         firstMap = true;
-                        Program.Log("First explored map sent; " + width + "x" + height +
-                            "; sampling/encoding/send " + timer.ElapsedMilliseconds + " ms");
-                    }
-                    // If one snapshot exceeds a frame's budget, reduce its frequency.
-                    if (timer.ElapsedMilliseconds > 10)
-                    {
-                        nextMap = now + 2000;
-                        if (!coarseMap) Program.Log("Map sampling over budget; reducing resolution to 48x40.");
-                        coarseMap = true;
+                        Program.Log("First explored map sent; " + job.Width + "x" + job.Height +
+                            ", step " + job.Step + ", mode " + job.Mode + ", scanned over " + (now-job.Started) + " ms");
                     }
                 }
+                mapJob = null;
+                nextMap = now + 1000;
             }
-            catch (Exception ex)
-            {
-                Program.Log("Map snapshot failed (inventory unaffected): " + ex);
-                nextMap = now + 10000;
-                if (ex is MissingMethodException || ex is MissingMemberException) mapUnsupported = true;
-            }
+            catch (Exception ex) { MapFailure(ex, now); }
         }
 
         public static void AfterUpdate()
         {
             long now = Clock.ElapsedMilliseconds;
-            if (main == null || destination == null || now < next) return;
+            if (main == null || destination == null) return;
+            if (mapJob != null) PumpMap(now);
+            if (now < next) return;
             next = now + 250;
             try
             {
-                if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0) return;
+                if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0) { ResetMapView(); return; }
                 var player = Static("LocalPlayer");
                 if (player == null)
                 {
