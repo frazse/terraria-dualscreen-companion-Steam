@@ -113,7 +113,10 @@ namespace TerrariaDSVanilla
         private static long nextItems, nextFullItems, nextProfile;
         private static bool profile;
         private static long stateTicks, mapTicks, stateCalls, mapCalls, reusedPatches, sampledPatches;
-        private static string lastInventoryKey, lastEquipmentKey;
+        private static readonly SlotSnapshot Inventory = new SlotSnapshot();
+        private static readonly SlotSnapshot Equipment = new SlotSnapshot();
+        private static readonly SlotSnapshot Dyes = new SlotSnapshot();
+        private static readonly Dictionary<int, string> BuffNames = new Dictionary<int, string>();
         private static readonly byte[] RequestBuffer = new byte[1024];
         private const int MapWidth = 120, MapHeight = 100, DetailWidth = 480, DetailHeight = 400, PatchSize = 32;
         private sealed class MapFrame
@@ -192,20 +195,68 @@ namespace TerrariaDSVanilla
         private static bool Bool(object value) => value is bool && (bool)value;
         private static string Str(object value) => value == null ? "" : value.ToString();
         private static object Static(string name) => Read(main, null, name);
-        private static object[] Slots(object value)
+        private sealed class SlotSnapshot
         {
-            var items = value as Array;
-            if (items == null) return new object[0];
-            var result = new List<object>(items.Length);
-            for (int i = 0; i < items.Length; i++)
+            private struct Slot
             {
-                var item = items.GetValue(i);
-                int type = Int(Read(item, "type")), stack = Int(Read(item, "stack"));
-                if (type <= 0 || stack <= 0) continue;
-                result.Add(new { slot = i, type, stack, name = Str(Read(item, "Name")),
-                    rare = Int(Read(item, "rare")), favorite = Bool(Read(item, "favorited")) });
+                public int Type, Stack, Rare;
+                public string Name;
+                public bool Favorite;
+
+                public bool Matches(Slot other) => Type == other.Type && Stack == other.Stack &&
+                    Rare == other.Rare && Name == other.Name && Favorite == other.Favorite;
             }
-            return result.ToArray();
+
+            private Slot[] slots = new Slot[0];
+
+            public void Reset() { slots = new Slot[0]; }
+
+            public void Write(Dictionary<string, object> payload, string key, Array items, bool full)
+            {
+                int count = items?.Length ?? 0;
+                bool changed = slots.Length != count;
+                if (changed) slots = new Slot[count];
+                for (int i = 0; i < count; i++)
+                {
+                    var item = items.GetValue(i);
+                    int type = Int(Read(item, "type")), stack = Int(Read(item, "stack"));
+                    var slot = type <= 0 || stack <= 0 ? default(Slot) : new Slot {
+                        Type = type, Stack = stack, Name = Str(Read(item, "Name")),
+                        Rare = Int(Read(item, "rare")), Favorite = Bool(Read(item, "favorited"))
+                    };
+                    if (!slot.Matches(slots[i])) changed = true;
+                    slots[i] = slot;
+                }
+                if (!full && !changed) return;
+                var result = new List<object>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    var item = slots[i];
+                    if (item.Type > 0) result.Add(new { slot = i, type = item.Type, stack = item.Stack,
+                        name = item.Name, rare = item.Rare, favorite = item.Favorite });
+                }
+                payload[key] = result;
+            }
+        }
+
+        private sealed class Buff { public int type; public string name; }
+
+        private static List<Buff> Buffs(object player)
+        {
+            var active = Read(player, "buffType") as int[];
+            var result = new List<Buff>();
+            if (active == null) return result;
+            foreach (int id in active)
+            {
+                if (id <= 0) continue;
+                if (!BuffNames.TryGetValue(id, out string name))
+                {
+                    name = buffName == null ? "Buff " + id : Str(buffName.Invoke(null, new object[] { id }));
+                    BuffNames[id] = name;
+                }
+                result.Add(new Buff { type = id, name = name });
+            }
+            return result;
         }
 
         // Resolve the game's own explored-map accessor and color converter once.
@@ -432,7 +483,7 @@ namespace TerrariaDSVanilla
             viewStep = 2;
             viewActive = false;
             nextItems = nextFullItems = 0;
-            lastInventoryKey = lastEquipmentKey = null;
+            Inventory.Reset(); Equipment.Reset(); Dyes.Reset(); BuffNames.Clear();
         }
 
         private static void SendMapPacket(object payload)
@@ -489,7 +540,7 @@ namespace TerrariaDSVanilla
             return reused;
         }
 
-        private static void TrySendMap(object player, long now)
+        private static void TrySendMap(int px, int py, long now)
         {
             if (!mapEnabled || mapUnsupported) return;
             try
@@ -500,10 +551,6 @@ namespace TerrariaDSVanilla
                 if (map == null) return;
                 int worldWidth = Int(Static("maxTilesX")), worldHeight = Int(Static("maxTilesY"));
                 if (worldWidth <= 0 || worldHeight <= 0) return;
-                var center = Read(player, "Center");
-                if (center == null) throw new MissingMemberException("Player.Center");
-                int px = (int)(Convert.ToSingle(Read(center, "X")) / 16f);
-                int py = (int)(Convert.ToSingle(Read(center, "Y")) / 16f);
                 mapPlayerX = px; mapPlayerY = py;
                 // Marker is independent of the map artwork.
                 SendMapPacket(new { version = 1, kind = "map_pos", token, playerX = px, playerY = py });
@@ -739,20 +786,22 @@ namespace TerrariaDSVanilla
                     player = players.GetValue(index);
                 }
                 if (!Bool(Read(player, "active"))) return;
-                var buffs = (Read(player, "buffType") as int[] ?? new int[0]).Where(x => x > 0)
-                    .Select(x => buffName == null ? "Buff " + x : Str(buffName.Invoke(null, new object[] { x }))).ToArray();
+                var buffs = Buffs(player);
                 var payload = new Dictionary<string, object> {
                     {"version",1}, {"kind","state"}, {"token",token}, {"player",Str(Read(player,"name"))},
                     {"world",Str(Static("worldName"))}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"dead",Bool(Read(player,"dead"))}, {"buffs",buffs}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
+                int tileX = 0, tileY = 0;
                 if (center != null)
                 {
-                    payload["tileX"] = Int(Read(center,"X")) / 16;
-                    payload["tileY"] = Int(Read(center,"Y")) / 16;
+                    tileX = (int)(Convert.ToSingle(Read(center,"X")) / 16f);
+                    tileY = (int)(Convert.ToSingle(Read(center,"Y")) / 16f);
+                    payload["tileX"] = tileX;
+                    payload["tileY"] = tileY;
                 }
                 var time = Static("time");
                 if (time != null)
@@ -763,13 +812,10 @@ namespace TerrariaDSVanilla
                 if (now >= nextItems)
                 {
                     nextItems = now + 750;
-                    var inv = Slots(Read(player,"inventory"));
-                    var gear = Slots(Read(player,"armor"));
-                    string invKey = Json.Serialize(inv), gearKey = Json.Serialize(gear);
                     bool full = now >= nextFullItems;
-                    if (full || invKey != lastInventoryKey) payload["inventory"] = inv;
-                    if (full || gearKey != lastEquipmentKey) payload["equipment"] = gear;
-                    lastInventoryKey = invKey; lastEquipmentKey = gearKey;
+                    Inventory.Write(payload, "inventory", Read(player,"inventory") as Array, full);
+                    Equipment.Write(payload, "equipment", Read(player,"armor") as Array, full);
+                    Dyes.Write(payload, "dyes", Read(player,"dye") as Array, full);
                     if (full) nextFullItems = now + 3000;
                 }
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(payload));
@@ -778,7 +824,7 @@ namespace TerrariaDSVanilla
                     if (socket == null) socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
                     socket.SendTo(bytes, destination);
                     if (!first) { first = true; Program.Log("First state packet sent"); }
-                    TrySendMap(player, now);
+                    TrySendMap(tileX, tileY, now);
                 }
             }
             catch (Exception ex)

@@ -1,4 +1,6 @@
 #include "bottom_claim.h"
+#include "item_icons.h"
+#include <QCache>
 #include <QtWidgets>
 #include <QtNetwork>
 #include <QElapsedTimer>
@@ -34,7 +36,13 @@ class MapView : public QWidget {
     QString mode="overview", desiredMode="overview";
     QPoint desiredCenter;
     QPointF dragStart, dragOffset;
-    bool dragging=false;
+    bool dragging=false, pinching=false;
+    qreal pinchScale=1;
+    QPointF pinchStart, pinchCenter;
+    int visualSequence=-1;
+    void resetTransform() {
+        dragOffset={}; pinchScale=1; visualSequence=-1;
+    }
     QRect targetRect() const {
         if(map.isNull()) return {};
         QSize size=map.size().scaled(this->size(),Qt::KeepAspectRatio);
@@ -53,13 +61,13 @@ class MapView : public QWidget {
         if(onInfo) onInfo("Updating map…");
     }
 public:
-    using QWidget::QWidget;
+    MapView() { grabGesture(Qt::PinchGesture); }
     std::function<void()> onRequest;
     std::function<void(const QString&)> onInfo;
     void reset() {
         map=QImage(); worldW=worldH=spanX=spanY=0; if(active || sequence>0) ++sequence; mode=desiredMode="overview"; desiredStep=2;
         generation=-1; patchCount=0; receivedPatches.clear();
-        dragging=false; dragOffset={};
+        dragging=false; pinching=false; resetTransform();
         if(onInfo) onInfo("Waiting for explored map…");
         update();
     }
@@ -114,6 +122,8 @@ public:
             auto preview=QImage(reinterpret_cast<const uchar*>(raw.constData()),w,h,w*3,QImage::Format_RGB888).copy();
             map=preview.scaled(detailW,detailH,Qt::IgnoreAspectRatio,Qt::FastTransformation).convertToFormat(QImage::Format_RGB32);
             generation=incomingGeneration;
+            if(!pinching && !dragging && obj.value("seq").toInt()>=visualSequence)
+                resetTransform();
             receivedPatches.clear();
         }
         marker=QPointF(obj.value("x").toDouble(),obj.value("y").toDouble());
@@ -141,9 +151,44 @@ public:
         updateInfo(); update();
     }
 protected:
+    bool event(QEvent *event) override {
+        if(event->type()!=QEvent::Gesture) return QWidget::event(event);
+        auto *gestures=static_cast<QGestureEvent*>(event);
+        auto *pinch=static_cast<QPinchGesture*>(gestures->gesture(Qt::PinchGesture));
+        const QRect target=targetRect();
+        if(!pinch || target.isEmpty() || worldW<=0) return QWidget::event(event);
+        if(pinch->state()==Qt::GestureStarted) {
+            resetTransform();
+            dragging=false; pinching=true;
+            pinchStart=pinch->centerPoint();
+        }
+        if(!pinching) return QWidget::event(event);
+        pinchScale=qBound(0.25,pinch->totalScaleFactor(),4.0);
+        pinchCenter=pinch->centerPoint();
+        if(pinch->state()==Qt::GestureCanceled) {
+            pinching=false;
+            resetTransform();
+        } else if(pinch->state()==Qt::GestureFinished) {
+            pinching=false;
+            const int worldStep=qMax((worldW+119)/120,(worldH+99)/100);
+            const int next=qBound(1,qRound(step/pinchScale),128);
+            if(next>=worldStep) {
+                overview();
+            } else {
+                const QPointF anchor(originX+(pinchStart.x()-target.x())*spanX/target.width(),
+                                     originY+(pinchStart.y()-target.y())*spanY/target.height());
+                const QPointF delta=pinchCenter-target.center();
+                const QPointF center=anchor-QPointF(delta.x()*qMin(worldW,120*next)/target.width(),
+                                                     delta.y()*qMin(worldH,100*next)/target.height());
+                request("manual",center.toPoint(),next);
+            }
+            visualSequence=sequence;
+        }
+        gestures->accept(pinch); update(); return true;
+    }
     void mousePressEvent(QMouseEvent *e) override {
-        if(e->button()!=Qt::LeftButton || worldW<=0 || !targetRect().contains(e->position().toPoint())) return;
-        dragging=true; dragStart=e->position(); dragOffset={}; e->accept();
+        if(pinching || e->button()!=Qt::LeftButton || worldW<=0 || !targetRect().contains(e->position().toPoint())) return;
+        resetTransform(); dragging=true; dragStart=e->position(); e->accept();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
         if(!dragging) return;
@@ -154,7 +199,7 @@ protected:
         if(!dragging || e->button()!=Qt::LeftButton) return;
         dragging=false;
         QPointF delta=e->position()-dragStart;
-        QRect target=targetRect(); dragOffset={}; update();
+        QRect target=targetRect();
         if(target.isEmpty()) return;
         const double tx=double(spanX)/target.width();
         const double ty=double(spanY)/target.height();
@@ -165,10 +210,16 @@ protected:
         } else if(mode!="overview" && std::hypot(delta.x(),delta.y())>=8) {
             QPoint center=visibleCenter()-QPoint(qRound(delta.x()*tx),qRound(delta.y()*ty));
             request("manual",center,step);
+            visualSequence=sequence;
+        } else {
+            resetTransform();
         }
+        update(); e->accept();
+    }
+    void wheelEvent(QWheelEvent *e) override {
+        if(e->angleDelta().y()) zoom(e->angleDelta().y()>0);
         e->accept();
     }
-    void wheelEvent(QWheelEvent *e) override { zoom(e->angleDelta().y()>0); e->accept(); }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.fillRect(rect(),QColor("#12181d"));
@@ -177,7 +228,11 @@ protected:
             p.drawText(rect(),Qt::AlignCenter,"Waiting for explored map…");
             return;
         }
-        QRect target=targetRect().translated(dragOffset.toPoint());
+        QRectF target=targetRect();
+        target.translate(dragOffset);
+        if(pinching || pinchScale!=1) {
+            target=QRectF(pinchCenter+(target.topLeft()-pinchStart)*pinchScale,target.size()*pinchScale);
+        }
         p.drawImage(target,map);
         QPointF fraction=worldW>0?QPointF(double(playerX-originX)/spanX,double(playerY-originY)/spanY):
             QPointF((marker.x()+0.5)/map.width(),(marker.y()+0.5)/map.height());
@@ -188,32 +243,31 @@ protected:
     }
 };
 
-class Panel : public QWidget {
-    QString token;
-    QUdpSocket socket;
-    QElapsedTimer age, mapRequestAge;
-    quint16 gamePort=0;
-    QLabel *header, *status, *stats, *buffs;
-    QProgressBar *hp, *mana;
-    QTableWidget *inventory, *gear;
-    MapView *map;
-    QTimer watchdog;
-    QJsonArray inventoryData, gearData;
-    QJsonArray lastInventory, lastGear;
-    int lastSelected=-2, gearSelected=-2;
-    QLabel *location;
-    static QString slotLabel(int index, bool equipment) {
+class ItemGrid : public QWidget {
+    bool equipment;
+    int selected=-1, inspected=-1;
+    QHash<int,QJsonObject> items;
+    std::function<QImage(const QString&,int)> icon;
+
+    int columns() const { return equipment ? 10 : 12; }
+    int rows() const { return equipment ? 3 : 5; }
+    QRect slotArea() const { return rect().adjusted(equipment ? fontMetrics().horizontalAdvance("Equipment") + 12 : 4, equipment ? 4 : 20, -4, -38); }
+    int slotAt(int row, int column) const {
+        if(equipment) return row*10+column;
+        if(column<10) return row*10+column;
+        if(row<4) return (column==10 ? 50 : 54)+row;
+        return column==10 ? 58 : -1;
+    }
+    QString label(int slot) const {
         if(equipment) {
-            if(index<3) return QStringList{"Head","Body","Legs"}.value(index);
-            if(index<10) return QString("Accessory %1").arg(index-2);
-            if(index<13) return QStringList{"Vanity head","Vanity body","Vanity legs"}.value(index-10);
-            if(index<20) return QString("Vanity acc. %1").arg(index-12);
-            return QString::number(index+1);
+            const QString part=QStringList{"Head","Body","Legs"}.value(slot%10,QString("Accessory %1").arg(slot%10-2));
+            return QStringList{"Equipment","Vanity","Dye"}.value(slot/10)+" · "+part;
         }
-        if(index<10) return QString("Hotbar %1").arg(index+1);
-        if(index>=50 && index<=53) return QString("Coin %1").arg(index-49);
-        if(index>=54 && index<=57) return QString("Ammo %1").arg(index-53);
-        return QString::number(index+1);
+        if(slot<10) return QString("Hotbar %1").arg(slot+1);
+        if(slot<50) return QString("Inventory %1").arg(slot+1);
+        if(slot<54) return QString("Coin %1").arg(slot-49);
+        if(slot<58) return QString("Ammo %1").arg(slot-53);
+        return "Cursor item";
     }
     static QColor rarityColor(int rare) {
         switch(rare) {
@@ -234,48 +288,155 @@ class Panel : public QWidget {
             default:return QColor("#edf1f3");
         }
     }
-    bool connected = false;
-    static QTableWidget *table() {
-        auto *t = new QTableWidget(0, 3);
-        t->setHorizontalHeaderLabels({"Slot", "Item", "Qty"});
-        t->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-        t->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-        t->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-        t->verticalHeader()->hide();
-        t->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        t->setSelectionMode(QAbstractItemView::NoSelection);
-        t->setAlternatingRowColors(true);
-        t->setWordWrap(true);
-        t->verticalHeader()->setDefaultSectionSize(35);
-        t->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-        QScroller::grabGesture(t->viewport(), QScroller::TouchGesture);
-        return t;
+protected:
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        const auto area=slotArea();
+        if(e->button()!=Qt::LeftButton || !area.contains(e->position().toPoint())) return;
+        const auto pos=e->position()-area.topLeft();
+        inspected=slotAt(int(pos.y()*rows()/area.height()),int(pos.x()*columns()/area.width()));
+        update(); e->accept();
     }
-    static void updateTable(QTableWidget *t, const QJsonArray &arr, int selected, QJsonArray &cache, int &cachedSelected, bool equipment=false) {
-        if (cache == arr && selected == cachedSelected) return;
-        cache = arr;
-        cachedSelected = selected;
-        const int scroll = t->verticalScrollBar()->value();
-        t->setUpdatesEnabled(false);
-        t->setRowCount(0);
-        int row = 0;
-        for (auto v : arr) {
-            auto slot = v.toObject();
-            if (slot.value("stack").toInt() <= 0) continue;
-            const int index = slot.value("slot").toInt();
-            QString name = slot.value("name").toString();
-            if (slot.value("favorite").toBool()) name.prepend("★ ");
-            t->insertRow(row);
-            t->setItem(row, 0, new QTableWidgetItem(slotLabel(index,equipment)));
-            t->setItem(row, 1, new QTableWidgetItem(name));
-            t->setItem(row, 2, new QTableWidgetItem(QString::number(slot.value("stack").toInt())));
-            t->item(row,1)->setForeground(rarityColor(slot.value("rare").toInt()));
-            if (index == selected)
-                for (int c=0;c<3;c++) t->item(row,c)->setBackground(QColor("#3a584f"));
-            row++;
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        const QRect area=slotArea();
+        if(area.isEmpty()) return;
+        if(!equipment) {
+            p.setPen(QColor("#a7bac1"));
+            p.drawText(QRect(area.x(),0,area.width(),20),Qt::AlignVCenter,"Hotbar");
+            p.drawText(QRect(area.x()+area.width()*10/12,0,area.width()*2/12,20),Qt::AlignCenter,"Coins / Ammo");
         }
-        t->verticalScrollBar()->setValue(scroll);
-        t->setUpdatesEnabled(true);
+        for(int row=0; row<rows(); ++row) {
+            int top=area.y()+row*area.height()/rows(), bottom=area.y()+(row+1)*area.height()/rows();
+            if(equipment) {
+                p.setPen(QColor("#a7bac1"));
+                p.drawText(QRect(4,top,area.x()-8,bottom-top),Qt::AlignVCenter,QStringList{"Equipment","Vanity","Dye"}.at(row));
+            }
+            for(int col=0; col<columns(); ++col) {
+                const int slot=slotAt(row,col);
+                if(slot<0) continue;
+                int left=area.x()+col*area.width()/columns(), right=area.x()+(col+1)*area.width()/columns();
+                QRect cell=QRect(left,top,right-left,bottom-top).adjusted(2,2,-2,-2);
+                const auto item=items.value(slot);
+                const auto rarity=rarityColor(item.value("rare").toInt());
+                p.setBrush(slot==selected ? QColor("#36564b") : row==0&&!equipment ? QColor("#293641") : QColor("#202a31"));
+                p.setPen(QPen(slot==inspected ? QColor("#f3de87") : item.isEmpty() ? QColor("#37454b") : rarity,slot==inspected ? 2 : 1));
+                p.drawRoundedRect(cell,4,4);
+                if(item.isEmpty()) continue;
+                const auto sprite=icon("Item",item.value("type").toInt());
+                if(!sprite.isNull()) {
+                    QSize size=sprite.size().scaled(cell.size()-QSize(8,8),Qt::KeepAspectRatio);
+                    QRect dest(QPoint(),size);
+                    dest.moveCenter(cell.center());
+                    p.drawImage(dest,sprite);
+                } else {
+                    p.drawText(cell.adjusted(3,3,-3,-3),Qt::AlignCenter,
+                        fontMetrics().elidedText(item.value("name").toString(),Qt::ElideRight,qMax(0,cell.width()-6)));
+                }
+                const auto textArea=cell.adjusted(3,1,-3,-1);
+                const int stack=item.value("stack").toInt();
+                if(stack>1) {
+                    const auto count=QString::number(stack);
+                    const int textWidth=fontMetrics().horizontalAdvance(count)+2;
+                    p.fillRect(QRect(textArea.right()-textWidth+1,textArea.bottom()-fontMetrics().height()+1,textWidth,fontMetrics().height()),QColor(16,21,26,220));
+                    p.setPen(Qt::white);
+                    p.drawText(textArea,Qt::AlignRight|Qt::AlignBottom,count);
+                }
+                if(item.value("favorite").toBool()) {
+                    p.setPen(QColor("#ffe77f"));
+                    p.drawText(textArea,Qt::AlignLeft|Qt::AlignTop,"★");
+                }
+            }
+        }
+        const auto item=items.value(inspected);
+        p.setPen(item.isEmpty() ? QColor("#a7bac1") : rarityColor(item.value("rare").toInt()));
+        QString detail=inspected<0 ? "Tap a slot to inspect" : label(inspected);
+        if(!item.isEmpty()) {
+            detail+=" · "+item.value("name").toString();
+            if(item.value("stack").toInt()>1) detail+=QString(" ×%1").arg(item.value("stack").toInt());
+            if(item.value("favorite").toBool()) detail+=" ★";
+        }
+        p.drawText(QRect(6,height()-34,width()-12,30),Qt::AlignVCenter,
+            fontMetrics().elidedText(detail,Qt::ElideRight,width()-12));
+    }
+public:
+    ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {}
+    void setItems(const QJsonArray &data, int activeSlot=-1, const QJsonArray &dyes={}) {
+        QHash<int,QJsonObject> next;
+        for(auto v:data) {
+            const auto item=v.toObject();
+            const int slot=item.value("slot").toInt(-1);
+            if(slot>=0 && slot<(equipment ? 20 : 59) && item.value("stack").toInt()>0) next.insert(slot,item);
+        }
+        if(equipment) for(auto v:dyes) {
+            const auto item=v.toObject();
+            const int slot=item.value("slot").toInt(-1);
+            if(slot>=0 && slot<10 && item.value("stack").toInt()>0) next.insert(slot+20,item);
+        }
+        if(items==next && selected==activeSlot) return;
+        items=std::move(next); selected=activeSlot;
+        update();
+    }
+    void reset() { inspected=-1; setItems({}); update(); }
+};
+
+class Panel : public QWidget {
+    QString token;
+    QUdpSocket socket;
+    QElapsedTimer age, mapRequestAge;
+    quint16 gamePort=0;
+    QLabel *header, *status, *stats, *buffHint;
+    QScrollArea *buffStrip;
+    QHBoxLayout *buffLayout;
+    QJsonArray shownBuffs;
+    QProgressBar *hp, *mana;
+    ItemGrid *inventory, *gear;
+    MapView *map;
+    QTimer watchdog;
+    QJsonArray inventoryData, gearData, dyeData;
+    int selected=-1;
+    QLabel *location;
+    bool connected=false;
+    const QString images=QDir::current().absoluteFilePath("Content/Images");
+    QCache<QString,QImage> icons{8*1024*1024};
+    QImage loadIcon(const QString &kind,int type) {
+        if(type<=0) return {};
+        const QString key=kind+'_'+QString::number(type);
+        if(auto *cached=icons.object(key)) return *cached;
+        const QImage image=readTerrariaTexture(QDir(images).filePath(key+".xnb"));
+        icons.insert(key,new QImage(image),qMax(256, int(image.sizeInBytes())));
+        return image;
+    }
+    void refreshItems() {
+        if(inventory->isVisible()) inventory->setItems(inventoryData,selected);
+        if(gear->isVisible()) gear->setItems(gearData,-1,dyeData);
+    }
+    void refreshBuffs(const QJsonObject &obj) {
+        auto details=obj.value("buffDetails").toArray();
+        if(!obj.contains("buffDetails")) {
+            for(auto name:obj.value("buffs").toArray())
+                details.append(QJsonObject{{"name",name}});
+        }
+        if(details==shownBuffs) return;
+        shownBuffs=details;
+        while(buffLayout->count()>1) {
+            auto *item=buffLayout->takeAt(0);
+            delete item->widget();
+            delete item;
+        }
+        buffHint->setText(details.isEmpty() ? "No active buffs" : "Tap a buff");
+        for(auto value:details) {
+            const auto buff=value.toObject();
+            const auto name=buff.value("name").toString();
+            const auto image=loadIcon("Buff",buff.value("type").toInt());
+            auto *button=new QToolButton;
+            button->setAccessibleName(name);
+            button->setToolTip(name);
+            button->setMinimumSize(32,32);
+            if(image.isNull()) button->setText(name);
+            else { button->setIcon(QPixmap::fromImage(image)); button->setIconSize(QSize(24,24)); }
+            connect(button,&QToolButton::clicked,buffHint,[this,name]{buffHint->setText(name);});
+            buffLayout->insertWidget(buffLayout->count()-1,button);
+        }
     }
     static void setBar(QProgressBar *bar, const QJsonObject &obj, const char* current,
                        const char* maximum, const QString &label) {
@@ -309,8 +470,12 @@ class Panel : public QWidget {
         // repeated by the bridge to recover from dropped localhost packets.
         if(obj.contains("inventory")) inventoryData=obj.value("inventory").toArray();
         if(obj.contains("equipment")) gearData=obj.value("equipment").toArray();
-        if(inventory->isVisible()) updateTable(inventory, inventoryData, obj.value("selected").toInt(), lastInventory, lastSelected);
-        if(gear->isVisible()) updateTable(gear, gearData, -1, lastGear, gearSelected, true);
+        if(obj.contains("dyes")) dyeData=obj.value("dyes").toArray();
+        const int nextSelected=obj.value("selected").toInt(-1);
+        if(nextSelected!=selected || obj.contains("inventory") || obj.contains("equipment") || obj.contains("dyes")) {
+            selected=nextSelected;
+            refreshItems();
+        }
         if(!location->isVisible()) return;
         QString where;
         if(obj.contains("tileX")) where=QString("Tile %1, %2").arg(obj.value("tileX").toInt()).arg(obj.value("tileY").toInt());
@@ -319,16 +484,14 @@ class Panel : public QWidget {
             where+=QString(" • %1:%2").arg(m/60,2,10,QChar('0')).arg(m%60,2,10,QChar('0'));
         }
         location->setText(where);
-        QStringList names;
-        for (auto v : obj.value("buffs").toArray()) names << v.toString();
-        buffs->setText(names.isEmpty() ? "No active buffs" : names.join(" · "));
+        refreshBuffs(obj);
     }
 public:
     Panel(quint16 port, QString session) : token(std::move(session)) {
         setWindowTitle("Terraria Dual Screen Steam");
         resize(620,540);
         setFont(QFont("Sans Serif", 12));
-        setStyleSheet("QWidget{background:#1b2229;color:#edf1f3;} QTabBar::tab{padding:10px 14px;background:#282f38;} QTabBar::tab:selected{background:#36564b;} QTableWidget{background:#202a31;alternate-background-color:#25313a;gridline-color:#37454b;} QHeaderView::section{background:#2d3b44;color:#e0e9e9;padding:5px;border:0;} QProgressBar{border:1px solid #53606a;border-radius:4px;text-align:center;min-height:26px;} QProgressBar#hp::chunk{background:#9e4f54;} QProgressBar#mana::chunk{background:#466ba1;}");
+        setStyleSheet("QWidget{background:#1b2229;color:#edf1f3;} QTabBar::tab{padding:10px 14px;background:#282f38;} QTabBar::tab:selected{background:#36564b;} QProgressBar{border:1px solid #53606a;border-radius:4px;text-align:center;min-height:26px;} QProgressBar#hp::chunk{background:#9e4f54;} QProgressBar#mana::chunk{background:#466ba1;}");
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(10,10,10,10);
         layout->setSpacing(6);
@@ -345,12 +508,25 @@ public:
         layout->addWidget(stats);
         location = new QLabel;
         layout->addWidget(location);
-        buffs = new QLabel("No active buffs");
-        buffs->setTextFormat(Qt::PlainText);
-        buffs->setWordWrap(true);
-        layout->addWidget(buffs);
+        buffStrip=new QScrollArea;
+        buffStrip->setFrameShape(QFrame::NoFrame);
+        buffStrip->setWidgetResizable(true);
+        buffStrip->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        buffStrip->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        buffStrip->setFixedHeight(34);
+        QScroller::grabGesture(buffStrip->viewport(),QScroller::TouchGesture);
+        auto *buffContent=new QWidget;
+        buffLayout=new QHBoxLayout(buffContent);
+        buffLayout->setContentsMargins(0,0,0,0);
+        buffLayout->setSizeConstraint(QLayout::SetMinimumSize);
+        buffHint=new QLabel("No active buffs");
+        buffHint->setTextFormat(Qt::PlainText);
+        buffLayout->addWidget(buffHint,1);
+        buffStrip->setWidget(buffContent);
+        layout->addWidget(buffStrip);
         auto *tabs = new QTabWidget;
-        inventory = table(); gear = table(); map = new MapView;
+        auto load=[this](const QString &kind,int type){return loadIcon(kind,type);};
+        inventory = new ItemGrid(false,load); gear = new ItemGrid(true,load); map = new MapView;
         map->onRequest=[this]{sendMapRequest();};
         auto *mapPage=new QWidget;
         auto *mapLayout=new QVBoxLayout(mapPage);
@@ -377,14 +553,15 @@ public:
         tabs->addTab(gear, "Equipment");
         tabs->addTab(mapPage, "Map");
         layout->addWidget(tabs, 1);
-        auto *note = new QLabel("Preview · read-only · touch to scroll or switch tabs");
+        auto *note = new QLabel("Read-only preview");
         note->setStyleSheet("color:#a7bac1;font-size:12px;");
         layout->addWidget(note);
         connect(tabs,&QTabWidget::currentChanged,this,[this,tabs,mapPage,note](int index){
             bool mapActive=tabs->widget(index)==mapPage;
             map->setActive(mapActive);
             hp->setVisible(!mapActive); mana->setVisible(!mapActive); stats->setVisible(!mapActive);
-            buffs->setVisible(!mapActive); location->setVisible(!mapActive); note->setVisible(!mapActive);
+            buffStrip->setVisible(!mapActive); location->setVisible(!mapActive); note->setVisible(!mapActive);
+            refreshItems();
         });
         if (!socket.bind(QHostAddress::LocalHost, port, QUdpSocket::DontShareAddress))
             throw std::runtime_error(socket.errorString().toStdString());
@@ -404,9 +581,9 @@ public:
                 connected = false; gamePort=0; mapRequestAge.invalidate();
                 status->setText("Waiting for single-player world...");
                 header->setText("Terraria Dual Screen");
-                stats->setText("Defense —"); buffs->clear();
-                hp->reset(); mana->reset(); inventory->setRowCount(0); gear->setRowCount(0);
-                lastInventory=QJsonArray(); lastGear=QJsonArray(); lastSelected=gearSelected=-2; inventoryData=QJsonArray(); gearData=QJsonArray(); location->clear(); map->reset();
+                stats->setText("Defense —"); refreshBuffs({});
+                hp->reset(); mana->reset(); inventory->reset(); gear->reset();
+                inventoryData={}; gearData={}; dyeData={}; selected=-1; location->clear(); map->reset();
             }
         });
         watchdog.start(500);

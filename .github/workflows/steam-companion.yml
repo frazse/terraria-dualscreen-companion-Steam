@@ -18,7 +18,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cmake g++ qt6-base-dev libx11-dev
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ qt6-base-dev libx11-dev libarchive-dev
       - run: cmake -S terraria-steam -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
