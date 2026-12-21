@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -26,6 +27,7 @@ namespace TerrariaDSVanilla
         [STAThread]
         public static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--self-test") return Telemetry.MapSelfTest();
             try
             {
                 Directory.SetCurrentDirectory(Root);
@@ -100,6 +102,11 @@ namespace TerrariaDSVanilla
         private static IPEndPoint destination;
         private static string token;
         private static long next;
+        private static long nextMap;
+        private static bool firstMap, coarseMap, mapEnabled;
+        private static Func<object, int, int, int> mapPixel;
+        private static Type mapHelper;
+        private const int MapWidth = 96, MapHeight = 80, MapStep = 2;
         private static bool first;
 
         internal static bool Configure()
@@ -110,6 +117,7 @@ namespace TerrariaDSVanilla
                 !int.TryParse(Environment.GetEnvironmentVariable("TERRARIADS_PORT"), out port) ||
                 port < 1024 || port > 65535) return false;
             destination = new IPEndPoint(IPAddress.Loopback, port);
+            mapEnabled = Environment.GetEnvironmentVariable("TERRARIADS_MAP") != "0";
             return true;
         }
 
@@ -117,6 +125,7 @@ namespace TerrariaDSVanilla
         {
             main = type;
             lang = game.GetType("Terraria.Lang");
+            mapHelper = game.GetType("Terraria.Map.MapHelper");
             if (lang != null) buffName = lang.GetMethod("GetBuffName", Flags, null, new[] { typeof(int) }, null);
         }
 
@@ -158,6 +167,126 @@ namespace TerrariaDSVanilla
             return result;
         }
 
+        // Resolve the game's own explored-map accessor and color converter once.
+        // Compiled expressions avoid boxing and reflection per tile.
+        private static Func<object, int, int, int> MakeMapReader(Type worldMapType)
+        {
+            var indexer = worldMapType.GetProperties(Flags).FirstOrDefault(p =>
+            {
+                var indices = p.GetIndexParameters();
+                return indices.Length == 2 && indices.All(i => i.ParameterType == typeof(int))
+                    && p.PropertyType.Name == "MapTile" && p.GetGetMethod(true) != null;
+            });
+            if (indexer == null) throw new MissingMemberException("WorldMap[int,int]");
+            var tileType = indexer.PropertyType;
+            var colorMethod = mapHelper == null ? null : mapHelper.GetMethods(Flags).FirstOrDefault(m =>
+            {
+                var ps = m.GetParameters();
+                return m.IsStatic && m.Name == "GetMapTileXnaColor" && ps.Length == 1 &&
+                    (ps[0].ParameterType == tileType || ps[0].ParameterType == tileType.MakeByRefType());
+            });
+            if (colorMethod == null) throw new MissingMethodException("MapHelper.GetMapTileXnaColor(MapTile)");
+            var map = Expression.Parameter(typeof(object), "map");
+            var x = Expression.Parameter(typeof(int), "x");
+            var y = Expression.Parameter(typeof(int), "y");
+            var tile = Expression.Variable(tileType, "tile");
+            var color = Expression.Variable(colorMethod.ReturnType, "color");
+            var light = Expression.Convert(Expression.PropertyOrField(tile, "Light"), typeof(int));
+            Func<string, Expression> channel = name =>
+                Expression.Convert(Expression.PropertyOrField(color, name), typeof(int));
+            var rgb = Expression.Or(Expression.Or(
+                Expression.LeftShift(channel("R"), Expression.Constant(16)),
+                Expression.LeftShift(channel("G"), Expression.Constant(8))), channel("B"));
+            var body = Expression.Block(new[] { tile, color },
+                Expression.Assign(tile, Expression.Call(Expression.Convert(map, worldMapType),
+                    indexer.GetGetMethod(true), x, y)),
+                Expression.Condition(Expression.Equal(light, Expression.Constant(0)),
+                    Expression.Constant(0),
+                    Expression.Block(Expression.Assign(color, Expression.Call(colorMethod, tile)), rgb)));
+            return Expression.Lambda<Func<object, int, int, int>>(body, map, x, y).Compile();
+        }
+
+        // A game-free contract test verifies the by-ref color conversion and fog-of-war.
+        public struct MapTile { public byte Light; public int Type; }
+        public struct TestColor { public byte R, G, B; }
+        public sealed class TestMap
+        {
+            public MapTile this[int x, int y] =>
+                new MapTile { Light = (byte)(x == 0 ? 0 : 255), Type = y };
+        }
+        public static class TestMapHelper
+        {
+            public static TestColor GetMapTileXnaColor(ref MapTile tile) =>
+                new TestColor { R = 0x12, G = (byte)tile.Type, B = 0x56 };
+        }
+        internal static int MapSelfTest()
+        {
+            mapHelper = typeof(TestMapHelper);
+            var reader = MakeMapReader(typeof(TestMap));
+            if (reader(new TestMap(), 0, 0x34) != 0) return 1;
+            return reader(new TestMap(), 1, 0x34) == 0x123456 ? 0 : 2;
+        }
+
+        private static void TrySendMap(object player, long now)
+        {
+            if (!mapEnabled || now < nextMap) return;
+            nextMap = now + 1000;
+            try
+            {
+                var map = Static("Map");
+                if (map == null) return;
+                int worldWidth = Int(Static("maxTilesX")), worldHeight = Int(Static("maxTilesY"));
+                if (worldWidth <= 0 || worldHeight <= 0) return;
+                var center = Read(player, "Center");
+                if (center == null) throw new MissingMemberException("Player.Center");
+                int px = (int)(Convert.ToSingle(Read(center, "X")) / 16f);
+                int py = (int)(Convert.ToSingle(Read(center, "Y")) / 16f);
+                if (mapPixel == null) mapPixel = MakeMapReader(map.GetType());
+                int width = coarseMap ? MapWidth / 2 : MapWidth;
+                int height = coarseMap ? MapHeight / 2 : MapHeight;
+                int step = coarseMap ? MapStep * 2 : MapStep;
+                int left = px - width / 2 * step, top = py - height / 2 * step;
+                var pixels = new byte[width * height * 3];
+                var timer = Stopwatch.StartNew();
+                for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    int wx = left + x * step, wy = top + y * step;
+                    if (wx < 0 || wy < 0 || wx >= worldWidth || wy >= worldHeight) continue;
+                    int rgb = mapPixel(map, wx, wy);
+                    int offset = (y * width + x) * 3;
+                    pixels[offset] = (byte)(rgb >> 16);
+                    pixels[offset + 1] = (byte)(rgb >> 8);
+                    pixels[offset + 2] = (byte)rgb;
+                }
+                var payload = new { version = 1, kind = "map", token, width, height,
+                    pixels = Convert.ToBase64String(pixels), x = width / 2, y = height / 2 };
+                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(payload));
+                if (bytes.Length <= 60000 && socket != null)
+                {
+                    socket.SendTo(bytes, destination);
+                    if (!firstMap)
+                    {
+                        firstMap = true;
+                        Program.Log("First explored map sent; " + width + "x" + height +
+                            "; sampling/encoding/send " + timer.ElapsedMilliseconds + " ms");
+                    }
+                    // If one snapshot exceeds a frame's budget, reduce its frequency.
+                    if (timer.ElapsedMilliseconds > 10)
+                    {
+                        nextMap = now + 2000;
+                        if (!coarseMap) Program.Log("Map sampling over budget; reducing resolution to 48x40.");
+                        coarseMap = true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Program.Log("Map snapshot failed (inventory unaffected): " + ex);
+                nextMap = now + 10000;
+            }
+        }
+
         public static void AfterUpdate()
         {
             long now = Clock.ElapsedMilliseconds;
@@ -191,6 +320,7 @@ namespace TerrariaDSVanilla
                     if (socket == null) socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
                     socket.SendTo(bytes, destination);
                     if (!first) { first = true; Program.Log("First state packet sent; inventory slots: " + payload.inventory.Length); }
+                    TrySendMap(player, now);
                 }
             }
             catch (Exception ex)
