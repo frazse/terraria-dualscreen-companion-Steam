@@ -12,6 +12,24 @@ if ! command -v armada-run-bottom >/dev/null || [[ ! -r "${XDG_RUNTIME_DIR:-/run
 else
     bottom=(armada-run-bottom --defaults --)
 fi
+if [[ "${TERRARIADS_VANILLA:-0}" == 1 ]]; then
+    argv=("$@")
+    found=0
+    for i in "${!argv[@]}"; do
+        if [[ "${argv[$i]##*/}" == Terraria.exe && -f "${argv[$i]}" ]]; then
+            launcher="${argv[$i]%/*}/TerrariaDSLauncher.exe"
+            if [[ ! -f "$launcher" || ! -f "${launcher%/*}/0Harmony.dll" ]]; then
+                echo "Vanilla bridge missing; launching original Terraria." >&2
+                exec "$@"
+            fi
+            argv[$i]="$launcher"
+            found=1
+            break
+        fi
+    done
+    if (( ! found )); then echo "Terraria.exe argument not found; starting game normally." >&2; exec "$@"; fi
+    set -- "${argv[@]}"
+fi
 export TERRARIADS_PORT="$(( 20000 + RANDOM % 35000 ))"
 if ! read -r TERRARIADS_TOKEN </proc/sys/kernel/random/uuid; then exec "$@"; fi
 export TERRARIADS_TOKEN
