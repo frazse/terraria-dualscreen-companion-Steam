@@ -509,9 +509,9 @@ namespace TerrariaDSVanilla
                 {
                     int columns = (f.DetailW + PatchSize - 1) / PatchSize;
                     int rows = (f.DetailH + PatchSize - 1) / PatchSize;
-                    int x = Math.Max(0, Math.Min(columns-1, (int)((mapPlayerX-f.Left)*(double)f.DetailW/f.SpanX)/PatchSize));
-                    int y = Math.Max(0, Math.Min(rows-1, (int)((mapPlayerY-f.Top)*(double)f.DetailH/f.SpanY)/PatchSize));
-                    f.Queue = f.Patches.Where(n => Math.Abs(n % columns-x)<=1 && Math.Abs(n / columns-y)<=1).ToArray();
+                    int focusColumn = Math.Max(0, Math.Min(columns-1, (int)((mapPlayerX-f.Left)*(double)f.DetailW/f.SpanX)/PatchSize));
+                    int focusRow = Math.Max(0, Math.Min(rows-1, (int)((mapPlayerY-f.Top)*(double)f.DetailH/f.SpanY)/PatchSize));
+                    f.Queue = f.Patches.Where(n => Math.Abs(n % columns-focusColumn)<=1 && Math.Abs(n / columns-focusRow)<=1).ToArray();
                 }
                 else { f.RefreshAt = f.FullRefreshAt; return; }
                 f.QueueIndex = 0;
