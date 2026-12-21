@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <stdexcept>
 #include <utility>
+#include <functional>
+#include <cmath>
 
 static QJsonObject decode(const QByteArray &data, const QString &token)
 {
@@ -23,43 +25,125 @@ static QJsonObject decode(const QByteArray &data, const QString &token)
 
 class MapView : public QWidget {
     QImage map;
-    QPoint marker;
+    QPointF marker;
+    int originX=0, originY=0, step=1, worldW=0, worldH=0, playerX=0, playerY=0;
+    int sequence=0, desiredStep=2;
+    QString mode="overview", desiredMode="overview";
+    QPoint desiredCenter;
+    QPointF dragStart, dragOffset;
+    bool dragging=false;
+    QRect targetRect() const {
+        if(map.isNull()) return {};
+        QSize size=map.size().scaled(this->size(),Qt::KeepAspectRatio);
+        return QRect(QPoint((width()-size.width())/2,(height()-size.height())/2),size);
+    }
+    QPoint visibleCenter() const {
+        return QPoint(originX+map.width()*step/2,originY+map.height()*step/2);
+    }
+    void request(QString nextMode,QPoint center,int nextStep) {
+        if(worldW<=0 || worldH<=0) return;
+        desiredMode=std::move(nextMode);
+        desiredCenter=QPoint(qBound(0,center.x(),worldW-1),qBound(0,center.y(),worldH-1));
+        desiredStep=qBound(1,nextStep,128);
+        ++sequence;
+        if(onRequest) onRequest();
+        if(onInfo) onInfo("Updating map…");
+    }
 public:
     using QWidget::QWidget;
-    void reset() { map = QImage(); update(); }
+    std::function<void()> onRequest;
+    std::function<void(const QString&)> onInfo;
+    void reset() {
+        map=QImage(); worldW=worldH=sequence=0; mode=desiredMode="overview"; desiredStep=2;
+        dragging=false; dragOffset={};
+        if(onInfo) onInfo("Waiting for explored map…");
+        update();
+    }
+    QJsonObject requestPayload() const {
+        if(sequence==0) return {};
+        return QJsonObject{{"kind","map_view"},{"mode",desiredMode},{"centerX",desiredCenter.x()},
+            {"centerY",desiredCenter.y()},{"step",desiredStep},{"seq",sequence}};
+    }
+    void overview() { request("overview",QPoint(worldW/2,worldH/2),step); }
+    void follow() { request("follow",QPoint(playerX,playerY),desiredMode=="overview"?2:desiredStep); }
+    void zoom(bool in) {
+        if(worldW<=0 || map.isNull()) return;
+        int previous=desiredMode=="overview"?step:desiredStep;
+        int next=in?qMax(1,previous/2):qMin(128,previous*2);
+        int worldStep=qMax((worldW+119)/120,(worldH+99)/100);
+        if(!in && next>=worldStep) { overview(); return; }
+        QPoint center=desiredMode=="manual"?desiredCenter:QPoint(playerX,playerY);
+        request(desiredMode=="follow"?"follow":"manual",center,next);
+    }
     void accept(const QJsonObject &obj) {
-        const int w = obj.value("width").toInt(), h = obj.value("height").toInt();
-        if (w <= 0 || h <= 0 || w > 128 || h > 128) return;
-        auto raw = QByteArray::fromBase64(obj.value("pixels").toString().toLatin1());
-        if (raw.size() != w*h*3) return;
-        map = QImage(reinterpret_cast<const uchar*>(raw.constData()), w, h, w*3, QImage::Format_RGB888).copy();
-        marker = QPoint(obj.value("x").toInt(), obj.value("y").toInt());
+        const int w=obj.value("width").toInt(),h=obj.value("height").toInt();
+        if(w<=0 || h<=0 || w>128 || h>128) return;
+        if(obj.value("seq").toInt()<sequence) return;
+        auto raw=QByteArray::fromBase64(obj.value("pixels").toString().toLatin1());
+        if(raw.size()!=w*h*3) return;
+        map=QImage(reinterpret_cast<const uchar*>(raw.constData()),w,h,w*3,QImage::Format_RGB888).copy();
+        marker=QPointF(obj.value("x").toDouble(),obj.value("y").toDouble());
+        originX=obj.value("originX").toInt(); originY=obj.value("originY").toInt();
+        step=qMax(1,obj.value("step").toInt(1)); worldW=obj.value("worldWidth").toInt(); worldH=obj.value("worldHeight").toInt();
+        playerX=obj.value("playerX").toInt(); playerY=obj.value("playerY").toInt();
+        mode=obj.value("mode").toString("follow");
+        if(sequence==0) { desiredMode=mode; desiredStep=step; desiredCenter=visibleCenter(); }
+        if(onInfo) onInfo(worldW<=0?"Local map preview":mode=="overview"?"Full world • tap to zoom":
+            QString("%1 • %2 tiles/pixel • drag to pan").arg(mode=="follow"?"Following player":"Map view").arg(step));
         update();
     }
 protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        if(e->button()!=Qt::LeftButton || worldW<=0 || !targetRect().contains(e->position().toPoint())) return;
+        dragging=true; dragStart=e->position(); dragOffset={}; e->accept();
+    }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if(!dragging) return;
+        if(mode!="overview") dragOffset=e->position()-dragStart;
+        update(); e->accept();
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        if(!dragging || e->button()!=Qt::LeftButton) return;
+        dragging=false;
+        QPointF delta=e->position()-dragStart;
+        QRect target=targetRect(); dragOffset={}; update();
+        if(target.isEmpty()) return;
+        const double tx=double(map.width()*step)/target.width();
+        const double ty=double(map.height()*step)/target.height();
+        if(std::hypot(delta.x(),delta.y())<8 && mode=="overview") {
+            QPoint center(originX+int((e->position().x()-target.x())*tx),
+                originY+int((e->position().y()-target.y())*ty));
+            request("manual",center,qMax(1,step/4));
+        } else if(mode!="overview" && std::hypot(delta.x(),delta.y())>=8) {
+            QPoint center=visibleCenter()-QPoint(qRound(delta.x()*tx),qRound(delta.y()*ty));
+            request("manual",center,step);
+        }
+        e->accept();
+    }
+    void wheelEvent(QWheelEvent *e) override { zoom(e->angleDelta().y()>0); e->accept(); }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
-        p.fillRect(rect(), QColor("#12181d"));
-        if (map.isNull()) {
+        p.fillRect(rect(),QColor("#12181d"));
+        if(map.isNull()) {
             p.setPen(QColor("#c1cbd4"));
-            p.drawText(rect(), Qt::AlignCenter, "Waiting for explored map…");
+            p.drawText(rect(),Qt::AlignCenter,"Waiting for explored map…");
             return;
         }
-        QSize size = map.size().scaled(this->size(), Qt::KeepAspectRatio);
-        QRect target(QPoint((width()-size.width())/2, (height()-size.height())/2), size);
-        p.drawImage(target, map);
-        QPointF loc(target.x() + (marker.x()+0.5)*target.width()/map.width(),
-                    target.y() + (marker.y()+0.5)*target.height()/map.height());
-        p.setPen(QPen(Qt::black, 3));
-        p.setBrush(QColor("#f3de87"));
-        p.drawEllipse(loc, 6, 6);
+        QRect target=targetRect().translated(dragOffset.toPoint());
+        p.drawImage(target,map);
+        if(marker.x()>=0 && marker.y()>=0 && marker.x()<map.width() && marker.y()<map.height()) {
+            QPointF loc(target.x()+(marker.x()+0.5)*target.width()/map.width(),
+                        target.y()+(marker.y()+0.5)*target.height()/map.height());
+            p.setPen(QPen(Qt::black,3)); p.setBrush(QColor("#f3de87")); p.drawEllipse(loc,6,6);
+        }
     }
 };
 
 class Panel : public QWidget {
     QString token;
     QUdpSocket socket;
-    QElapsedTimer age;
+    QElapsedTimer age, mapRequestAge;
+    quint16 gamePort=0;
     QLabel *header, *status, *stats, *buffs;
     QProgressBar *hp, *mana;
     QTableWidget *inventory, *gear;
@@ -116,10 +200,19 @@ class Panel : public QWidget {
         bar->setValue(val);
         bar->setFormat(label + "  " + QString::number(val) + " / " + QString::number(max));
     }
+    void sendMapRequest() {
+        if(!gamePort) return;
+        auto payload=map->requestPayload();
+        if(payload.isEmpty()) return;
+        payload.insert("version",1); payload.insert("token",token);
+        socket.writeDatagram(QJsonDocument(payload).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+        mapRequestAge.restart();
+    }
     void state(const QJsonObject &obj) {
         if (!connected) qInfo("TerrariaDS connected");
         connected = true;
         age.restart();
+        if(!mapRequestAge.isValid() || mapRequestAge.elapsed()>1000) sendMapRequest();
         header->setText(obj.value("player").toString() + "  •  " + obj.value("world").toString());
         status->setText(obj.value("dead").toBool() ? "Respawning" : "Live · single-player");
         stats->setText("Defense  " + QString::number(obj.value("defense").toInt()));
@@ -157,13 +250,40 @@ public:
         layout->addWidget(buffs);
         auto *tabs = new QTabWidget;
         inventory = table(); gear = table(); map = new MapView;
+        map->onRequest=[this]{sendMapRequest();};
+        auto *mapPage=new QWidget;
+        auto *mapLayout=new QVBoxLayout(mapPage);
+        mapLayout->setContentsMargins(0,0,0,0); mapLayout->setSpacing(4);
+        auto *controls=new QHBoxLayout;
+        auto *worldButton=new QPushButton("Full map");
+        auto *minusButton=new QPushButton("−");
+        auto *plusButton=new QPushButton("+");
+        auto *followButton=new QPushButton("Follow");
+        for(auto *button:{worldButton,minusButton,plusButton,followButton}) {
+            button->setMinimumHeight(36); controls->addWidget(button);
+        }
+        connect(worldButton,&QPushButton::clicked,map,[this]{map->overview();});
+        connect(minusButton,&QPushButton::clicked,map,[this]{map->zoom(false);});
+        connect(plusButton,&QPushButton::clicked,map,[this]{map->zoom(true);});
+        connect(followButton,&QPushButton::clicked,map,[this]{map->follow();});
+        mapLayout->addLayout(controls);
+        mapLayout->addWidget(map,1);
+        auto *mapInfo=new QLabel("Waiting for explored map…");
+        mapInfo->setAlignment(Qt::AlignCenter);
+        map->onInfo=[mapInfo](const QString &info){mapInfo->setText(info);};
+        mapLayout->addWidget(mapInfo);
         tabs->addTab(inventory, "Inventory");
         tabs->addTab(gear, "Equipment");
-        tabs->addTab(map, "Map");
+        tabs->addTab(mapPage, "Map");
         layout->addWidget(tabs, 1);
         auto *note = new QLabel("Preview · read-only · touch to scroll or switch tabs");
         note->setStyleSheet("color:#a7bac1;font-size:12px;");
         layout->addWidget(note);
+        connect(tabs,&QTabWidget::currentChanged,this,[this,tabs,mapPage,note](int index){
+            bool mapActive=tabs->widget(index)==mapPage;
+            hp->setVisible(!mapActive); mana->setVisible(!mapActive); stats->setVisible(!mapActive);
+            buffs->setVisible(!mapActive); note->setVisible(!mapActive);
+        });
         if (!socket.bind(QHostAddress::LocalHost, port, QUdpSocket::DontShareAddress))
             throw std::runtime_error(socket.errorString().toStdString());
         connect(&socket, &QUdpSocket::readyRead, this, [this] {
@@ -171,13 +291,13 @@ public:
                 auto d = socket.receiveDatagram(60001);
                 if (d.senderAddress() != QHostAddress::LocalHost) continue;
                 auto obj = decode(d.data(),token);
-                if (obj.value("kind").toString() == "state") state(obj);
+                if (obj.value("kind").toString() == "state") { gamePort=d.senderPort(); state(obj); }
                 else if (connected && obj.value("kind").toString() == "map") map->accept(obj);
             }
         });
         connect(&watchdog, &QTimer::timeout, this, [this] {
             if (connected && age.elapsed() > 3500) {
-                connected = false;
+                connected = false; gamePort=0; mapRequestAge.invalidate();
                 status->setText("Waiting for single-player world...");
                 header->setText("Terraria Dual Screen");
                 stats->setText("Defense —"); buffs->clear();
@@ -203,6 +323,18 @@ int main(int argc, char **argv)
         if (decode(R"({"version":1,"kind":"state","token":"test"})", "test").isEmpty()) return 1;
         if (!decode(R"({"version":1,"token":"wrong"})", "test").isEmpty()) return 2;
         if (!decode("invalid", "test").isEmpty()) return 3;
+        MapView view;
+        QJsonObject sample{{"width",2},{"height",2},{"pixels",QString::fromLatin1(QByteArray(12,'a').toBase64())},
+            {"worldWidth",4200},{"worldHeight",1200},{"step",35},{"mode","overview"},
+            {"originX",0},{"originY",0},{"playerX",1000},{"playerY",200},{"seq",0}};
+        view.accept(sample);
+        view.follow();
+        auto req=view.requestPayload();
+        if(req.value("mode").toString()!="follow" || req.value("centerX").toInt()!=1000 || req.value("seq").toInt()!=1) return 4;
+        view.zoom(true);
+        if(view.requestPayload().value("step").toInt()!=1) return 5;
+        view.overview();
+        if(view.requestPayload().value("mode").toString()!="overview") return 6;
         return 0;
     }
     bool ok;
