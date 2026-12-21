@@ -2,13 +2,13 @@
 
 This experimental Windows game bridge plus native Qt Linux companion targets **vanilla Terraria through Proton**, initially the current 1.4.6-era Windows release. The original Android project is unchanged. The previous tModLoader prototype is preserved in [README-tmodloader.md](README-tmodloader.md), but is not the current build target.
 
-## First milestone
+## Features
 
 - 32-bit .NET Framework launcher loads the locally installed Terraria.exe assembly, then calls the game's original entry point. No game files are redistributed or patched on disk.
-- Harmony attempts to hook the game's update method. Read-only single-player inventory, equipment, health, mana, defense and buffs sent over token-protected localhost UDP at 4 Hz.
-- Interactive explored-map viewer: quick 120×100 preview followed by detail patches up to 480×400 samples (aspect preserved, individual tiles at close zoom); full-world overview, tap to zoom, drag to pan, +/− zoom, Follow recenters only when approaching the viewport edge. The player marker updates independently at 4 Hz. Unexplored tiles stay black; coarse overview can miss narrow passages. Sampling runs only when the Map tab is open and is split across game updates with a ~1.5 ms sampling target per update (not a hard total frame-time guarantee). Detail fills progressively and refreshes periodically. Set TERRARIADS_MAP=0 before the launcher to disable it for comparisons. No item movement, multiplayer, crafting, or HUD changes.
+- Harmony attempts to hook the game's update method. Read-only single-player health, mana, defense, buffs, in-game clock and absolute tile coordinates over token-protected localhost UDP at 4 Hz. Inventory/equipment checked every 750 ms, sent when changed plus a periodic full refresh. Rarity colours, hotbar/coin/ammo labels and equipment categories appear in the panel.
+- Interactive explored-map viewer: quick 120×100 preview followed by detail patches up to 480×400 samples (aspect preserved, individual tiles at close zoom); full-world overview, tap to zoom, drag to pan, +/− zoom, Follow recenters only when approaching the viewport edge. The player marker updates independently at 4 Hz. Unexplored tiles stay black; coarse overview can miss narrow passages. Sampling runs only when the Map tab is open and is split across game updates with a ~0.8 ms sampling target per update (not a hard total frame-time guarantee). Detail fills progressively; Follow refreshes nearby patches about every four seconds, with a full repair sweep roughly every 30 seconds. Unchanged refresh patches are not resent except during repair. Moving to a new viewport still rebuilds detail. Set TERRARIADS_MAP=0 before the launcher to disable it for comparisons. No item movement, multiplayer, crafting, or HUD changes.
 - Native ARM64 Qt companion for ArmadaOS and x86_64 for desktop testing. The wrapper retains the rest of Steam's launch command and Proton selection, changing only the game executable argument when enabled.
-- **Experimental:** vanilla Terraria 1.4.6.2 launch and read-only inventory/equipment telemetry verified by the user on AYN Thor Max / ArmadaOS under ARM64 Proton-CachyOS 11.0. The original local map feed was verified with the vanilla 1.4.6.2 three-argument color accessor. The interactive whole-world viewer was verified on the Thor at preview resolution; the progressive detail update is pending hardware testing. Update both the launcher and native panel together. Back up characters/worlds first; use a new test character/world. Steam Cloud, achievements, gamepad detection and playtime must be verified; they are not guaranteed. No extra Proton overrides required for the initial test.
+- **Experimental:** vanilla Terraria 1.4.6.2 launch and read-only inventory/equipment telemetry verified by the user on AYN Thor Max / ArmadaOS under ARM64 Proton-CachyOS 11.0. The original local map feed was verified with the vanilla 1.4.6.2 three-argument color accessor. The interactive whole-world viewer was verified on the Thor at preview resolution; the progressive detail update was verified on the Thor. The lower-overhead refresh and partial inventory packets are pending hardware testing. Update both the launcher and native panel together. Back up characters/worlds first; use a new test character/world. Steam Cloud, achievements, gamepad detection and playtime must be verified; they are not guaranteed. Use Armada FEX Default; Fast failed to launch in user testing.
 
 ## Install on desktop Linux (CachyOS) or Thor
 
@@ -53,7 +53,9 @@ cat ~/.local/state/terrariads-steam/launcher.log
 cat ~/.local/state/terrariads-steam/panel.log
 ```
 
-Expected sequence: launcher reports CLR/bitness, game assembly, entry point, installed update hook and first state packet. In a world, the map should log the first explored map sent with the sampling time. If the launcher or hook fails, send both logs. Remove the added Steam launch options to return to the original game immediately; the extra files are not used in normal launch. Do not remove shared dependencies used by other mods.
+Optional: set `TERRARIADS_PROFILE=1` before the launch wrapper to log average state extraction and map sampling timings every 15 seconds. Disable profiling for normal use.
+
+Expected sequence: launcher reports CLR/bitness, game assembly, entry point, installed update hook and first state packet. In a world, the map should log the first explored map sent with preview/detail dimensions. If the launcher or hook fails, send both logs. Remove the added Steam launch options to return to the original game immediately; the extra files are not used in normal launch. Do not remove shared dependencies used by other mods.
 
 ## Development
 
@@ -65,6 +67,6 @@ ctest --test-dir build --output-on-failure
 dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 ```
 
-Roadmap: verify the explored map and benchmark overhead on ARM64 Proton; add locally sourced item icons and refine map navigation, later touchscreen inventory, crafting and optional HUD hiding. No writes to game state until the read-only milestone is tested.
+Roadmap: benchmark the optimized bridge on ARM64 Proton; reuse overlapping map tiles between viewports, add locally sourced item icons and refine map navigation, later touchscreen inventory, crafting and optional HUD hiding. No writes to game state until the read-only milestone is tested.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
