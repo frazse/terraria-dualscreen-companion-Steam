@@ -110,6 +110,11 @@ namespace TerrariaDSVanilla
         private static MapFrame mapFrame;
         private static bool viewActive;
         private static int generation, mapPlayerX, mapPlayerY;
+        private static long nextItems, nextFullItems, nextProfile;
+        private static bool profile;
+        private static long stateTicks, mapTicks, stateCalls, mapCalls;
+        private static string lastInventoryKey, lastEquipmentKey;
+        private static readonly byte[] RequestBuffer = new byte[1024];
         private const int MapWidth = 120, MapHeight = 100, DetailWidth = 480, DetailHeight = 400, PatchSize = 32;
         private sealed class MapFrame
         {
@@ -119,7 +124,11 @@ namespace TerrariaDSVanilla
             public bool PreviewSent;
             public int PatchIndex;
             public List<int> Patches;
-            public long RefreshAt, Started;
+            public long RefreshAt, Started, FullRefreshAt;
+            public bool Refreshing, ForceSend = true;
+            public byte[][] LastPatches;
+            public int[] Queue;
+            public int QueueIndex;
         }
         private sealed class MapJob
         {
@@ -141,6 +150,7 @@ namespace TerrariaDSVanilla
                 port < 1024 || port > 65535) return false;
             destination = new IPEndPoint(IPAddress.Loopback, port);
             mapEnabled = Environment.GetEnvironmentVariable("TERRARIADS_MAP") != "0";
+            profile = Environment.GetEnvironmentVariable("TERRARIADS_PROFILE") == "1";
             return true;
         }
 
@@ -179,15 +189,16 @@ namespace TerrariaDSVanilla
         {
             var items = value as Array;
             if (items == null) return new object[0];
-            var result = new object[items.Length];
+            var result = new List<object>(items.Length);
             for (int i = 0; i < items.Length; i++)
             {
                 var item = items.GetValue(i);
                 int type = Int(Read(item, "type")), stack = Int(Read(item, "stack"));
-                result[i] = new { slot = i, type, stack, name = type > 0 && stack > 0 ? Str(Read(item, "Name")) : "",
-                    rare = Int(Read(item, "rare")), favorite = Bool(Read(item, "favorited")) };
+                if (type <= 0 || stack <= 0) continue;
+                result.Add(new { slot = i, type, stack, name = Str(Read(item, "Name")),
+                    rare = Int(Read(item, "rare")), favorite = Bool(Read(item, "favorited")) });
             }
-            return result;
+            return result.ToArray();
         }
 
         // Resolve the game's own explored-map accessor and color converter once.
@@ -343,6 +354,17 @@ namespace TerrariaDSVanilla
             reader = MakeMapReader(typeof(TestMap));
             if (reader(new TestMap(), 0, 0) != 0 || reader(new TestMap(), 1, 0) != 0x123456 ||
                 reader(new TestMap(), 1, 1) != 0) return 4;
+            if (!EqualPixels(new byte[]{1,2,3},new byte[]{1,2,3}) ||
+                EqualPixels(new byte[]{1,2,3},new byte[]{1,2,4})) return 5;
+            // Completed frame: near-player refresh must not request another preview.
+            viewActive = true; mapPlayerX = mapPlayerY = 48;
+            mapFrame = new MapFrame { DetailW=96, DetailH=96, SpanX=96, SpanY=96,
+                PreviewSent=true, Mode="follow", Patches=Enumerable.Range(0,9).ToList(),
+                Queue=Enumerable.Range(0,9).ToArray(), QueueIndex=9,
+                RefreshAt=100, FullRefreshAt=30000 };
+            ScheduleMapJob(100);
+            if (mapJob == null || mapJob.Preview || mapFrame.ForceSend || mapFrame.Queue.Length != 9) return 6;
+            ResetMapView();
             return 0;
         }
 
@@ -350,7 +372,7 @@ namespace TerrariaDSVanilla
         private static void ReadMapRequests(long now)
         {
             if (socket == null) return;
-            var buffer = new byte[1024];
+            var buffer = RequestBuffer;
             for (int i = 0; i < 8 && socket.Available > 0; i++)
             {
                 EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
@@ -391,6 +413,8 @@ namespace TerrariaDSVanilla
             viewSequence = 0;
             viewStep = 2;
             viewActive = false;
+            nextItems = nextFullItems = 0;
+            lastInventoryKey = lastEquipmentKey = null;
         }
 
         private static void SendMapPacket(object payload)
@@ -456,6 +480,8 @@ namespace TerrariaDSVanilla
                         double dx = (n % cols + 0.5) * PatchSize - focusX, dy = (n / cols + 0.5) * PatchSize - focusY;
                         return dx*dx + dy*dy;
                     }).ToList();
+                    frame.Queue = frame.Patches.ToArray();
+                    frame.LastPatches = new byte[frame.Patches.Count][];
                     mapFrame = frame;
                 }
                 ScheduleMapJob(now);
@@ -467,11 +493,29 @@ namespace TerrariaDSVanilla
         {
             var f = mapFrame;
             if (f == null || mapJob != null || !viewActive) return;
-            if (f.PreviewSent && f.PatchIndex >= f.Patches.Count)
+            if (f.PreviewSent && f.QueueIndex >= f.Queue.Length)
             {
                 if (now < f.RefreshAt) return;
-                f.PreviewSent = false;
-                f.PatchIndex = 0;
+                // Keep the existing detailed canvas. Refresh only the region near the
+                // player, with an occasional full sweep for distant changes and UDP loss.
+                bool full = now >= f.FullRefreshAt;
+                f.ForceSend = full;
+                if (full)
+                {
+                    f.Queue = f.Patches.ToArray();
+                    f.FullRefreshAt = now + 30000;
+                }
+                else if (f.Mode == "follow")
+                {
+                    int columns = (f.DetailW + PatchSize - 1) / PatchSize;
+                    int rows = (f.DetailH + PatchSize - 1) / PatchSize;
+                    int x = Math.Max(0, Math.Min(columns-1, (int)((mapPlayerX-f.Left)*(double)f.DetailW/f.SpanX)/PatchSize));
+                    int y = Math.Max(0, Math.Min(rows-1, (int)((mapPlayerY-f.Top)*(double)f.DetailH/f.SpanY)/PatchSize));
+                    f.Queue = f.Patches.Where(n => Math.Abs(n % columns-x)<=1 && Math.Abs(n / columns-y)<=1).ToArray();
+                }
+                else { f.RefreshAt = f.FullRefreshAt; return; }
+                f.QueueIndex = 0;
+                f.Refreshing = true;
             }
             if (!f.PreviewSent)
             {
@@ -479,8 +523,10 @@ namespace TerrariaDSVanilla
                     Pixels = new byte[f.Width * f.Height * 3] };
                 return;
             }
+            if (f.QueueIndex >= f.Queue.Length) return;
             int cols = (f.DetailW + PatchSize - 1) / PatchSize;
-            int n = f.Patches[f.PatchIndex++];
+            int n = f.Queue[f.QueueIndex++];
+            f.PatchIndex = f.Patches.IndexOf(n);
             int x = (n % cols) * PatchSize, y = (n / cols) * PatchSize;
             int w = Math.Min(PatchSize, f.DetailW - x), h = Math.Min(PatchSize, f.DetailH - y);
             mapJob = new MapJob { Frame = f, X = x, Y = y, Width = w, Height = h, Pixels = new byte[w*h*3] };
@@ -493,6 +539,13 @@ namespace TerrariaDSVanilla
             mapFrame = null;
             nextMap = now + 10000;
             if (ex is MissingMethodException || ex is MissingMemberException) mapUnsupported = true;
+        }
+
+        private static bool EqualPixels(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
         }
 
         private static int Sample(MapFrame f, int x, int y)
@@ -512,8 +565,8 @@ namespace TerrariaDSVanilla
                 if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0 ||
                     !ReferenceEquals(f.Map, Static("Map"))) { ResetMapView(); return; }
                 long start = Stopwatch.GetTimestamp();
-                long budget = Math.Max(1, Stopwatch.Frequency * 15 / 10000);
-                int end = Math.Min(job.Width * job.Height, job.Index + 768);
+                long budget = Math.Max(1, Stopwatch.Frequency * 8 / 10000);
+                int end = Math.Min(job.Width * job.Height, job.Index + 512);
                 int fullW = job.Preview ? f.Width : f.DetailW, fullH = job.Preview ? f.Height : f.DetailH;
                 int q = Math.Min(f.SpanX / fullW, f.SpanY / fullH) / 4;
                 while (job.Index < end)
@@ -556,10 +609,19 @@ namespace TerrariaDSVanilla
                 }
                 else
                 {
-                    SendMapPacket(new { version = 1, kind = "map_patch", token, width = job.Width, height = job.Height,
-                        pixels = Convert.ToBase64String(job.Pixels), patchX = job.X, patchY = job.Y,
-                        seq = f.Sequence, generation = f.Generation, patchIndex = f.PatchIndex - 1 });
-                    if (f.PatchIndex >= f.Patches.Count) f.RefreshAt = now + (f.Mode == "overview" ? 5000 : 2000);
+                    var previous = f.LastPatches[f.PatchIndex];
+                    if (f.ForceSend || previous == null || !EqualPixels(previous, job.Pixels))
+                    {
+                        SendMapPacket(new { version = 1, kind = "map_patch", token, width = job.Width, height = job.Height,
+                            pixels = Convert.ToBase64String(job.Pixels), patchX = job.X, patchY = job.Y,
+                            seq = f.Sequence, generation = f.Generation, patchIndex = f.PatchIndex });
+                        f.LastPatches[f.PatchIndex] = job.Pixels;
+                    }
+                    if (f.QueueIndex >= f.Queue.Length)
+                    {
+                        if (!f.Refreshing) f.FullRefreshAt = now + 30000;
+                        f.RefreshAt = now + (f.Mode == "follow" ? 4000 : 30000);
+                    }
                 }
                 mapJob = null;
                 // Continue on the next game update, never scan another batch in this one.
@@ -572,9 +634,15 @@ namespace TerrariaDSVanilla
         {
             long now = Clock.ElapsedMilliseconds;
             if (main == null || destination == null) return;
-            if (mapJob != null) PumpMap(now);
+            if (mapJob != null)
+            {
+                long t = profile ? Stopwatch.GetTimestamp() : 0;
+                PumpMap(now);
+                if (profile) { mapTicks += Stopwatch.GetTimestamp()-t; mapCalls++; }
+            }
             if (now < next) return;
             next = now + 250;
+            long started = profile ? Stopwatch.GetTimestamp() : 0;
             try
             {
                 if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0) { ResetMapView(); return; }
@@ -589,20 +657,43 @@ namespace TerrariaDSVanilla
                 if (!Bool(Read(player, "active"))) return;
                 var buffs = (Read(player, "buffType") as int[] ?? new int[0]).Where(x => x > 0)
                     .Select(x => buffName == null ? "Buff " + x : Str(buffName.Invoke(null, new object[] { x }))).ToArray();
-                var payload = new {
-                    version = 1, kind = "state", token, player = Str(Read(player, "name")), world = Str(Static("worldName")),
-                    health = Int(Read(player, "statLife")), maxHealth = Int(Read(player, "statLifeMax2")),
-                    mana = Int(Read(player, "statMana")), maxMana = Int(Read(player, "statManaMax2")),
-                    defense = Int(Read(player, "statDefense")), selected = Int(Read(player, "selectedItem")),
-                    dead = Bool(Read(player, "dead")), inventory = Slots(Read(player, "inventory")),
-                    equipment = Slots(Read(player, "armor")), buffs
+                var payload = new Dictionary<string, object> {
+                    {"version",1}, {"kind","state"}, {"token",token}, {"player",Str(Read(player,"name"))},
+                    {"world",Str(Static("worldName"))}, {"health",Int(Read(player,"statLife"))},
+                    {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
+                    {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
+                    {"selected",Int(Read(player,"selectedItem"))}, {"dead",Bool(Read(player,"dead"))}, {"buffs",buffs}
                 };
+                var center = Read(player, "Center");
+                if (center != null)
+                {
+                    payload["tileX"] = Int(Read(center,"X")) / 16;
+                    payload["tileY"] = Int(Read(center,"Y")) / 16;
+                }
+                var time = Static("time");
+                if (time != null)
+                {
+                    double minutes = (Convert.ToDouble(time) / 60.0 + (Bool(Static("dayTime")) ? 270 : 1170)) % 1440;
+                    payload["clockMinutes"] = (int)minutes;
+                }
+                if (now >= nextItems)
+                {
+                    nextItems = now + 750;
+                    var inv = Slots(Read(player,"inventory"));
+                    var gear = Slots(Read(player,"armor"));
+                    string invKey = Json.Serialize(inv), gearKey = Json.Serialize(gear);
+                    bool full = now >= nextFullItems;
+                    if (full || invKey != lastInventoryKey) payload["inventory"] = inv;
+                    if (full || gearKey != lastEquipmentKey) payload["equipment"] = gear;
+                    lastInventoryKey = invKey; lastEquipmentKey = gearKey;
+                    if (full) nextFullItems = now + 3000;
+                }
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(payload));
                 if (bytes.Length <= 60000)
                 {
                     if (socket == null) socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
                     socket.SendTo(bytes, destination);
-                    if (!first) { first = true; Program.Log("First state packet sent; inventory slots: " + payload.inventory.Length); }
+                    if (!first) { first = true; Program.Log("First state packet sent"); }
                     TrySendMap(player, now);
                 }
             }
@@ -610,6 +701,20 @@ namespace TerrariaDSVanilla
             {
                 Program.Log("Snapshot failed: " + ex);
                 next = now + 10000;
+            }
+            finally
+            {
+                if (profile)
+                {
+                    stateTicks += Stopwatch.GetTimestamp()-started; stateCalls++;
+                    if (now >= nextProfile)
+                    {
+                        double ms = 1000.0 / Stopwatch.Frequency;
+                        Program.Log(string.Format("Profile: state {0:F3} ms/call ({1}), map {2:F3} ms/update ({3}); total work {4:F1} ms",
+                            stateTicks*ms/Math.Max(1,stateCalls), stateCalls, mapTicks*ms/Math.Max(1,mapCalls), mapCalls, (stateTicks+mapTicks)*ms));
+                        nextProfile = now+15000; stateTicks=mapTicks=stateCalls=mapCalls=0;
+                    }
+                }
             }
         }
     }
