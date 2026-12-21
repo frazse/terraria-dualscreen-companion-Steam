@@ -143,7 +143,7 @@ public:
         header = new QLabel("Terraria Dual Screen");
         header->setTextFormat(Qt::PlainText);
         header->setStyleSheet("font-weight:bold;font-size:18px;");
-        status = new QLabel("Waiting for tModLoader...");
+        status = new QLabel("Waiting for Terraria...");
         layout->addWidget(header);
         layout->addWidget(status);
         hp = new QProgressBar; hp->setObjectName("hp");
