@@ -92,8 +92,8 @@ namespace TerrariaDSVanilla
     {
         private static readonly BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic |
             BindingFlags.Static | BindingFlags.Instance | BindingFlags.FlattenHierarchy;
-        private static readonly Dictionary<Tuple<Type, string>, MemberInfo> Members =
-            new Dictionary<Tuple<Type, string>, MemberInfo>();
+        private static readonly Dictionary<Type, Dictionary<string, MemberInfo>> Members =
+            new Dictionary<Type, Dictionary<string, MemberInfo>>();
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
         private static Type main, lang;
@@ -112,7 +112,7 @@ namespace TerrariaDSVanilla
         private static int generation, mapPlayerX, mapPlayerY;
         private static long nextItems, nextFullItems, nextProfile;
         private static bool profile;
-        private static long stateTicks, mapTicks, stateCalls, mapCalls;
+        private static long stateTicks, mapTicks, stateCalls, mapCalls, reusedPatches, sampledPatches;
         private static string lastInventoryKey, lastEquipmentKey;
         private static readonly byte[] RequestBuffer = new byte[1024];
         private const int MapWidth = 120, MapHeight = 100, DetailWidth = 480, DetailHeight = 400, PatchSize = 32;
@@ -127,6 +127,8 @@ namespace TerrariaDSVanilla
             public long RefreshAt, Started, FullRefreshAt;
             public bool Refreshing, ForceSend = true;
             public byte[][] LastPatches;
+            public long[] SampledAt;
+            public int[] PreviewXs, PreviewYs, DetailXs, DetailYs;
             public int[] Queue;
             public int QueueIndex;
         }
@@ -134,7 +136,7 @@ namespace TerrariaDSVanilla
         {
             public MapFrame Frame;
             public int Width, Height, X, Y, Index;
-            public bool Preview;
+            public bool Preview, Reused;
             public byte[] Pixels;
         }
         private static Func<object, int, int, int> mapPixel;
@@ -164,14 +166,19 @@ namespace TerrariaDSVanilla
 
         internal static object Read(Type type, object target, string name)
         {
-            var key = Tuple.Create(type, name);
             MemberInfo member;
             lock (Members)
             {
-                if (!Members.TryGetValue(key, out member))
+                Dictionary<string, MemberInfo> fields;
+                if (!Members.TryGetValue(type, out fields))
+                {
+                    fields = new Dictionary<string, MemberInfo>(StringComparer.Ordinal);
+                    Members[type] = fields;
+                }
+                if (!fields.TryGetValue(name, out member))
                 {
                     member = (MemberInfo)type.GetField(name, Flags) ?? type.GetProperty(name, Flags);
-                    Members[key] = member;
+                    fields[name] = member;
                 }
             }
             var field = member as FieldInfo;
@@ -365,6 +372,17 @@ namespace TerrariaDSVanilla
             ScheduleMapJob(100);
             if (mapJob == null || mapJob.Preview || mapFrame.ForceSend || mapFrame.Queue.Length != 9) return 6;
             ResetMapView();
+            if (AlignOrigin(47,1000,192,192)!=32 || AlignOrigin(1000,1000,192,192)!=992 ||
+                SampleCoordinates(10,4,2)[1]!=13) return 7;
+            var oldFrame=new MapFrame { Map=new object(), Left=0, Top=0, SpanX=192, SpanY=128, DetailW=192, DetailH=128,
+                Patches=Enumerable.Range(0,24).ToList(), LastPatches=new byte[24][], SampledAt=new long[24] };
+            for(int i=0;i<24;i++) { oldFrame.LastPatches[i]=new byte[]{(byte)i}; oldFrame.SampledAt[i]=1000; }
+            var newFrame=new MapFrame { Map=oldFrame.Map, Left=32, Top=0, SpanX=192, SpanY=128, DetailW=192, DetailH=128,
+                Patches=Enumerable.Range(0,24).ToList(), LastPatches=new byte[24][], SampledAt=new long[24] };
+            if(ReusePatches(oldFrame,newFrame,2000,160,64)==0 || newFrame.LastPatches[0]!=oldFrame.LastPatches[1] ||
+                newFrame.LastPatches[10]!=null || newFrame.LastPatches[5]!=null || newFrame.SampledAt[0]!=1000) return 8;
+            newFrame.LastPatches=new byte[24][];
+            if(ReusePatches(oldFrame,newFrame,17000,160,64)!=0) return 9;
             return 0;
         }
 
@@ -423,6 +441,54 @@ namespace TerrariaDSVanilla
             if (bytes.Length <= 60000 && socket != null) socket.SendTo(bytes, destination);
         }
 
+        // A follow frame is aligned to the detail patch grid when the sample
+        // spacing is integral. Manual pans and world edges retain exact positions.
+        private static int AlignOrigin(int origin, int limit, int span, int pixels)
+        {
+            if (pixels <= 0 || span % pixels != 0) return origin;
+            int grid = PatchSize * (span / pixels);
+            return Math.Max(0, Math.Min(limit, ((origin + grid/2) / grid) * grid));
+        }
+
+        private static int[] SampleCoordinates(int origin, int span, int count)
+        {
+            var values = new int[count];
+            for (int i=0; i<count; i++) values[i] = origin + (int)((2L*i+1)*span/(2L*count));
+            return values;
+        }
+
+        // Reuse only exact, complete patches from the immediately preceding
+        // viewport, with a bounded lifetime. Never reuse near-player patches:
+        // exploration and lighting may have changed there.
+        private static int ReusePatches(MapFrame old, MapFrame frame, long now, int px, int py)
+        {
+            if (old == null || !ReferenceEquals(old.Map, frame.Map) || old.LastPatches == null ||
+                old.SampledAt == null || old.SpanX != frame.SpanX || old.SpanY != frame.SpanY ||
+                old.DetailW != frame.DetailW || old.DetailH != frame.DetailH ||
+                frame.SpanX % frame.DetailW != 0 || frame.SpanY % frame.DetailH != 0) return 0;
+            int gx = PatchSize * (frame.SpanX / frame.DetailW), gy = PatchSize * (frame.SpanY / frame.DetailH);
+            int dx = frame.Left-old.Left, dy = frame.Top-old.Top;
+            if (dx % gx != 0 || dy % gy != 0) return 0;
+            int cols = (frame.DetailW+PatchSize-1)/PatchSize, rows = (frame.DetailH+PatchSize-1)/PatchSize;
+            int focusX = (px-frame.Left)/gx, focusY = (py-frame.Top)/gy, reused = 0;
+            for (int i=0; i<frame.Patches.Count; i++)
+            {
+                int n=frame.Patches[i], x=n%cols, y=n/cols;
+                if (Math.Abs(x-focusX)<=1 && Math.Abs(y-focusY)<=1) continue;
+                int ox=x+dx/gx, oy=y+dy/gy;
+                if (ox<0 || oy<0 || ox>=cols || oy>=rows) continue;
+                // Edge patches may have a different width/height even on the same grid.
+                if (Math.Min(PatchSize,frame.DetailW-x*PatchSize)!=Math.Min(PatchSize,old.DetailW-ox*PatchSize) ||
+                    Math.Min(PatchSize,frame.DetailH-y*PatchSize)!=Math.Min(PatchSize,old.DetailH-oy*PatchSize)) continue;
+                int previous=old.Patches.IndexOf(oy*cols+ox);
+                if (previous<0 || old.LastPatches[previous]==null || now-old.SampledAt[previous]>15000) continue;
+                frame.LastPatches[i]=old.LastPatches[previous];
+                frame.SampledAt[i]=old.SampledAt[previous]; // do not extend stale data lifetime
+                reused++;
+            }
+            return reused;
+        }
+
         private static void TrySendMap(object player, long now)
         {
             if (!mapEnabled || mapUnsupported) return;
@@ -452,17 +518,24 @@ namespace TerrariaDSVanilla
                 int cy = viewMode == "follow" ? py : viewY;
                 int left = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldWidth - spanX, cx - spanX / 2));
                 int top = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldHeight - spanY, cy - spanY / 2));
+                int detailStep = Math.Max(1, Math.Max((spanX + DetailWidth - 1) / DetailWidth,
+                    (spanY + DetailHeight - 1) / DetailHeight));
+                int detailW=(spanX+detailStep-1)/detailStep, detailH=(spanY+detailStep-1)/detailStep;
+                if (viewMode=="follow")
+                {
+                    left=AlignOrigin(left,worldWidth-spanX,spanX,detailW);
+                    top=AlignOrigin(top,worldHeight-spanY,spanY,detailH);
+                }
+                MapFrame previousFrame=null;
                 // Keep the frame still while the player is within its central half.
                 // This lets high-resolution detail finish without restarting each step.
                 if (mapFrame != null && viewMode == "follow" &&
                     (px < mapFrame.Left + spanX / 4 || px > mapFrame.Left + spanX * 3 / 4 ||
                      py < mapFrame.Top + spanY / 4 || py > mapFrame.Top + spanY * 3 / 4) &&
                     (left != mapFrame.Left || top != mapFrame.Top))
-                { mapFrame = null; mapJob = null; }
+                { previousFrame=mapFrame; mapFrame = null; mapJob = null; }
                 if (mapFrame == null)
                 {
-                    int detailStep = Math.Max(1, Math.Max((spanX + DetailWidth - 1) / DetailWidth,
-                        (spanY + DetailHeight - 1) / DetailHeight));
                     var frame = new MapFrame { Map = map, Width = Math.Min(MapWidth, (spanX + step - 1) / step),
                         Height = Math.Min(MapHeight, (spanY + step - 1) / step),
                         DetailW = (spanX + detailStep - 1) / detailStep, DetailH = (spanY + detailStep - 1) / detailStep,
@@ -482,6 +555,12 @@ namespace TerrariaDSVanilla
                     }).ToList();
                     frame.Queue = frame.Patches.ToArray();
                     frame.LastPatches = new byte[frame.Patches.Count][];
+                    frame.SampledAt = new long[frame.Patches.Count];
+                    frame.PreviewXs=SampleCoordinates(left,spanX,frame.Width);
+                    frame.PreviewYs=SampleCoordinates(top,spanY,frame.Height);
+                    frame.DetailXs=SampleCoordinates(left,spanX,frame.DetailW);
+                    frame.DetailYs=SampleCoordinates(top,spanY,frame.DetailH);
+                    ReusePatches(previousFrame,frame,now,px,py);
                     mapFrame = frame;
                 }
                 ScheduleMapJob(now);
@@ -529,7 +608,10 @@ namespace TerrariaDSVanilla
             f.PatchIndex = f.Patches.IndexOf(n);
             int x = (n % cols) * PatchSize, y = (n / cols) * PatchSize;
             int w = Math.Min(PatchSize, f.DetailW - x), h = Math.Min(PatchSize, f.DetailH - y);
-            mapJob = new MapJob { Frame = f, X = x, Y = y, Width = w, Height = h, Pixels = new byte[w*h*3] };
+            var cached = !f.Refreshing && f.LastPatches != null && f.SampledAt != null &&
+                now-f.SampledAt[f.PatchIndex]<=15000 ? f.LastPatches[f.PatchIndex] : null;
+            mapJob = new MapJob { Frame = f, X = x, Y = y, Width = w, Height = h,
+                Pixels = cached ?? new byte[w*h*3], Index = cached == null ? 0 : w*h, Reused = cached != null };
         }
 
         private static void MapFailure(Exception ex, long now)
@@ -569,11 +651,11 @@ namespace TerrariaDSVanilla
                 int end = Math.Min(job.Width * job.Height, job.Index + 512);
                 int fullW = job.Preview ? f.Width : f.DetailW, fullH = job.Preview ? f.Height : f.DetailH;
                 int q = Math.Min(f.SpanX / fullW, f.SpanY / fullH) / 4;
+                int[] xs=job.Preview?f.PreviewXs:f.DetailXs, ys=job.Preview?f.PreviewYs:f.DetailYs;
                 while (job.Index < end)
                 {
                     int ix = job.X + job.Index % job.Width, iy = job.Y + job.Index / job.Width;
-                    int wx = f.Left + (int)((ix + 0.5) * f.SpanX / fullW);
-                    int wy = f.Top + (int)((iy + 0.5) * f.SpanY / fullH);
+                    int wx = xs[ix], wy = ys[iy];
                     int rgb = Sample(f, wx, wy);
                     if (rgb == 0 && q >= 4)
                     {
@@ -609,6 +691,8 @@ namespace TerrariaDSVanilla
                 }
                 else
                 {
+                    if (job.Reused) reusedPatches++;
+                    else { sampledPatches++; f.SampledAt[f.PatchIndex]=now; }
                     var previous = f.LastPatches[f.PatchIndex];
                     if (f.ForceSend || previous == null || !EqualPixels(previous, job.Pixels))
                     {
@@ -712,7 +796,8 @@ namespace TerrariaDSVanilla
                         double ms = 1000.0 / Stopwatch.Frequency;
                         Program.Log(string.Format("Profile: state {0:F3} ms/call ({1}), map {2:F3} ms/update ({3}); total work {4:F1} ms",
                             stateTicks*ms/Math.Max(1,stateCalls), stateCalls, mapTicks*ms/Math.Max(1,mapCalls), mapCalls, (stateTicks+mapTicks)*ms));
-                        nextProfile = now+15000; stateTicks=mapTicks=stateCalls=mapCalls=0;
+                        Program.Log(string.Format("Profile: map patches sampled {0}, reused {1}",sampledPatches,reusedPatches));
+                        nextProfile = now+15000; stateTicks=mapTicks=stateCalls=mapCalls=sampledPatches=reusedPatches=0;
                     }
                 }
             }
