@@ -49,6 +49,11 @@ jobs:
           test -f bridge/TerrariaDSLauncher.exe
           test -f bridge/0Harmony.dll
           file bridge/TerrariaDSLauncher.exe
+      - name: Test map sampling without game files
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mono-runtime libmono-system-web-extensions4.0-cil
+          mono bridge/TerrariaDSLauncher.exe --self-test
       - uses: actions/upload-artifact@v4
         with:
           name: Terraria-DS-Steam-vanilla
