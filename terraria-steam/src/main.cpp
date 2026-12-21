@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QImage>
+#include <QSet>
 #include <QPainter>
 #include <cstdio>
 #include <stdexcept>
@@ -27,7 +28,9 @@ class MapView : public QWidget {
     QImage map;
     QPointF marker;
     int originX=0, originY=0, step=1, worldW=0, worldH=0, playerX=0, playerY=0;
-    int sequence=0, desiredStep=2;
+    int sequence=0, desiredStep=2, spanX=0, spanY=0, generation=-1, patchCount=0;
+    QSet<int> receivedPatches;
+    bool active=false;
     QString mode="overview", desiredMode="overview";
     QPoint desiredCenter;
     QPointF dragStart, dragOffset;
@@ -38,7 +41,7 @@ class MapView : public QWidget {
         return QRect(QPoint((width()-size.width())/2,(height()-size.height())/2),size);
     }
     QPoint visibleCenter() const {
-        return QPoint(originX+map.width()*step/2,originY+map.height()*step/2);
+        return QPoint(originX+spanX/2,originY+spanY/2);
     }
     void request(QString nextMode,QPoint center,int nextStep) {
         if(worldW<=0 || worldH<=0) return;
@@ -54,15 +57,33 @@ public:
     std::function<void()> onRequest;
     std::function<void(const QString&)> onInfo;
     void reset() {
-        map=QImage(); worldW=worldH=sequence=0; mode=desiredMode="overview"; desiredStep=2;
+        map=QImage(); worldW=worldH=spanX=spanY=0; sequence=active?1:0; mode=desiredMode="overview"; desiredStep=2;
+        generation=-1; patchCount=0; receivedPatches.clear();
         dragging=false; dragOffset={};
         if(onInfo) onInfo("Waiting for explored map…");
         update();
     }
+    QColor detailPixelForTest(int x,int y) const { return map.pixelColor(x,y); }
+    void setActive(bool value) {
+        if(active==value) return;
+        active=value; ++sequence;
+        if(onRequest) onRequest();
+    }
+    void position(const QJsonObject &obj) {
+        playerX=obj.value("playerX").toInt(playerX); playerY=obj.value("playerY").toInt(playerY);
+        if(active) update();
+    }
+    void updateInfo() {
+        if(!onInfo) return;
+        QString info=mode=="overview"?"Full world • tap to zoom":mode=="follow"?"Following player • drag to pan":"Map view • drag to pan";
+        if(patchCount>0 && receivedPatches.size()<patchCount)
+            info+=QString(" • detail %1%").arg(100*receivedPatches.size()/patchCount);
+        onInfo(worldW<=0?"Local map preview":info);
+    }
     QJsonObject requestPayload() const {
         if(sequence==0) return {};
         return QJsonObject{{"kind","map_view"},{"mode",desiredMode},{"centerX",desiredCenter.x()},
-            {"centerY",desiredCenter.y()},{"step",desiredStep},{"seq",sequence}};
+            {"centerY",desiredCenter.y()},{"step",desiredStep},{"seq",sequence},{"active",active}};
     }
     void overview() { request("overview",QPoint(worldW/2,worldH/2),step); }
     void follow() { request("follow",QPoint(playerX,playerY),desiredMode=="overview"?2:desiredStep); }
@@ -81,16 +102,40 @@ public:
         if(obj.value("seq").toInt()<sequence) return;
         auto raw=QByteArray::fromBase64(obj.value("pixels").toString().toLatin1());
         if(raw.size()!=w*h*3) return;
-        map=QImage(reinterpret_cast<const uchar*>(raw.constData()),w,h,w*3,QImage::Format_RGB888).copy();
+        int incomingGeneration=obj.value("generation").toInt(-1);
+        if(incomingGeneration>=0 && generation>incomingGeneration) return;
+        int detailW=obj.value("detailWidth").toInt(w), detailH=obj.value("detailHeight").toInt(h);
+        if(detailW<=0 || detailH<=0 || detailW>480 || detailH>400) return;
+        bool newFrame=map.isNull() || incomingGeneration!=generation || incomingGeneration<0;
+        if(newFrame) {
+            auto preview=QImage(reinterpret_cast<const uchar*>(raw.constData()),w,h,w*3,QImage::Format_RGB888).copy();
+            map=preview.scaled(detailW,detailH,Qt::IgnoreAspectRatio,Qt::FastTransformation).convertToFormat(QImage::Format_RGB32);
+            generation=incomingGeneration;
+            receivedPatches.clear();
+        }
         marker=QPointF(obj.value("x").toDouble(),obj.value("y").toDouble());
         originX=obj.value("originX").toInt(); originY=obj.value("originY").toInt();
         step=qMax(1,obj.value("step").toInt(1)); worldW=obj.value("worldWidth").toInt(); worldH=obj.value("worldHeight").toInt();
+        spanX=qMax(1,obj.value("spanX").toInt(w*step)); spanY=qMax(1,obj.value("spanY").toInt(h*step));
         playerX=obj.value("playerX").toInt(); playerY=obj.value("playerY").toInt();
         mode=obj.value("mode").toString("follow");
-        if(sequence==0) { desiredMode=mode; desiredStep=step; desiredCenter=visibleCenter(); }
-        if(onInfo) onInfo(worldW<=0?"Local map preview":mode=="overview"?"Full world • tap to zoom":
-            QString("%1 • %2 tiles/pixel • drag to pan").arg(mode=="follow"?"Following player":"Map view").arg(step));
+        patchCount=qBound(0,obj.value("patchCount").toInt(),240);
+        if(sequence==0 || desiredMode=="overview") { desiredMode=mode; desiredStep=step; desiredCenter=visibleCenter(); }
+        updateInfo();
         update();
+    }
+    void acceptPatch(const QJsonObject &obj) {
+        if(map.isNull() || obj.value("generation").toInt(-1)!=generation || obj.value("seq").toInt()<sequence) return;
+        int x=obj.value("patchX").toInt(-1), y=obj.value("patchY").toInt(-1);
+        int w=obj.value("width").toInt(),h=obj.value("height").toInt(),index=obj.value("patchIndex").toInt(-1);
+        if(x<0 || y<0 || w<=0 || h<=0 || w>32 || h>32 ||
+            x+w>map.width() || y+h>map.height() || index<0 || index>=patchCount) return;
+        auto raw=QByteArray::fromBase64(obj.value("pixels").toString().toLatin1());
+        if(raw.size()!=w*h*3) return;
+        QImage patch(reinterpret_cast<const uchar*>(raw.constData()),w,h,w*3,QImage::Format_RGB888);
+        QPainter painter(&map); painter.drawImage(x,y,patch); painter.end();
+        receivedPatches.insert(index);
+        updateInfo(); update();
     }
 protected:
     void mousePressEvent(QMouseEvent *e) override {
@@ -108,8 +153,8 @@ protected:
         QPointF delta=e->position()-dragStart;
         QRect target=targetRect(); dragOffset={}; update();
         if(target.isEmpty()) return;
-        const double tx=double(map.width()*step)/target.width();
-        const double ty=double(map.height()*step)/target.height();
+        const double tx=double(spanX)/target.width();
+        const double ty=double(spanY)/target.height();
         if(std::hypot(delta.x(),delta.y())<8 && mode=="overview") {
             QPoint center(originX+int((e->position().x()-target.x())*tx),
                 originY+int((e->position().y()-target.y())*ty));
@@ -131,9 +176,10 @@ protected:
         }
         QRect target=targetRect().translated(dragOffset.toPoint());
         p.drawImage(target,map);
-        if(marker.x()>=0 && marker.y()>=0 && marker.x()<map.width() && marker.y()<map.height()) {
-            QPointF loc(target.x()+(marker.x()+0.5)*target.width()/map.width(),
-                        target.y()+(marker.y()+0.5)*target.height()/map.height());
+        QPointF fraction=worldW>0?QPointF(double(playerX-originX)/spanX,double(playerY-originY)/spanY):
+            QPointF((marker.x()+0.5)/map.width(),(marker.y()+0.5)/map.height());
+        if(fraction.x()>=0 && fraction.y()>=0 && fraction.x()<1 && fraction.y()<1) {
+            QPointF loc(target.x()+fraction.x()*target.width(),target.y()+fraction.y()*target.height());
             p.setPen(QPen(Qt::black,3)); p.setBrush(QColor("#f3de87")); p.drawEllipse(loc,6,6);
         }
     }
@@ -281,6 +327,7 @@ public:
         layout->addWidget(note);
         connect(tabs,&QTabWidget::currentChanged,this,[this,tabs,mapPage,note](int index){
             bool mapActive=tabs->widget(index)==mapPage;
+            map->setActive(mapActive);
             hp->setVisible(!mapActive); mana->setVisible(!mapActive); stats->setVisible(!mapActive);
             buffs->setVisible(!mapActive); note->setVisible(!mapActive);
         });
@@ -293,6 +340,8 @@ public:
                 auto obj = decode(d.data(),token);
                 if (obj.value("kind").toString() == "state") { gamePort=d.senderPort(); state(obj); }
                 else if (connected && obj.value("kind").toString() == "map") map->accept(obj);
+                else if (connected && obj.value("kind").toString() == "map_patch") map->acceptPatch(obj);
+                else if (connected && obj.value("kind").toString() == "map_pos") map->position(obj);
             }
         });
         connect(&watchdog, &QTimer::timeout, this, [this] {
@@ -326,8 +375,18 @@ int main(int argc, char **argv)
         MapView view;
         QJsonObject sample{{"width",2},{"height",2},{"pixels",QString::fromLatin1(QByteArray(12,'a').toBase64())},
             {"worldWidth",4200},{"worldHeight",1200},{"step",35},{"mode","overview"},
-            {"originX",0},{"originY",0},{"playerX",1000},{"playerY",200},{"seq",0}};
+            {"originX",0},{"originY",0},{"playerX",1000},{"playerY",200},{"seq",0},
+            {"generation",1},{"detailWidth",4},{"detailHeight",4},{"patchCount",1}};
         view.accept(sample);
+        QByteArray red;
+        for(int i=0;i<4;i++) {red.append(char(255)); red.append(char(0)); red.append(char(0));}
+        QJsonObject patch{{"generation",1},{"seq",0},{"patchX",0},{"patchY",0},{"width",2},{"height",2},
+            {"patchIndex",0},{"pixels",QString::fromLatin1(red.toBase64())}};
+        view.acceptPatch(patch);
+        if(view.detailPixelForTest(0,0)!=QColor(255,0,0)) return 7;
+        patch.insert("generation",0); patch.insert("pixels",QString::fromLatin1(QByteArray(12,0).toBase64()));
+        view.acceptPatch(patch);
+        if(view.detailPixelForTest(0,0)!=QColor(255,0,0)) return 8;
         view.follow();
         auto req=view.requestPayload();
         if(req.value("mode").toString()!="follow" || req.value("centerX").toInt()!=1000 || req.value("seq").toInt()!=1) return 4;
