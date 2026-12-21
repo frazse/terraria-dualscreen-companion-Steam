@@ -1,0 +1,5 @@
+displayName = Terraria Dual Screen Steam
+author = Terraria Dual Screen Steam contributors
+version = 0.1.0
+side = Client
+homepage = https://github.com/frazse/terraria-dualscreen-companion-Steam
