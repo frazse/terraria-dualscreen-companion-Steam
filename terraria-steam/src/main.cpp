@@ -1,6 +1,7 @@
 #include "bottom_claim.h"
 #include "item_icons.h"
 #include <QCache>
+#include <QtEndian>
 #include <QtWidgets>
 #include <QtNetwork>
 #include <QElapsedTimer>
@@ -94,7 +95,7 @@ public:
     QJsonObject requestPayload() const {
         if(sequence==0) return {};
         return QJsonObject{{"kind","map_view"},{"mode",desiredMode},{"centerX",desiredCenter.x()},
-            {"centerY",desiredCenter.y()},{"step",desiredStep},{"seq",sequence},{"active",active}};
+            {"centerY",desiredCenter.y()},{"step",desiredStep},{"seq",sequence},{"active",active},{"binaryPatches",true}};
     }
     void overview() { request("overview",QPoint(worldW/2,worldH/2),step); }
     void follow() { request("follow",QPoint(playerX,playerY),desiredMode=="overview"?2:desiredStep); }
@@ -137,18 +138,32 @@ public:
         updateInfo();
         update();
     }
-    void acceptPatch(const QJsonObject &obj) {
-        if(map.isNull() || obj.value("generation").toInt(-1)!=generation || obj.value("seq").toInt()<sequence) return;
-        int x=obj.value("patchX").toInt(-1), y=obj.value("patchY").toInt(-1);
-        int w=obj.value("width").toInt(),h=obj.value("height").toInt(),index=obj.value("patchIndex").toInt(-1);
-        if(x<0 || y<0 || w<=0 || h<=0 || w>32 || h>32 ||
-            x+w>map.width() || y+h>map.height() || index<0 || index>=patchCount) return;
-        auto raw=QByteArray::fromBase64(obj.value("pixels").toString().toLatin1());
-        if(raw.size()!=w*h*3) return;
-        QImage patch(reinterpret_cast<const uchar*>(raw.constData()),w,h,w*3,QImage::Format_RGB888);
-        QPainter painter(&map); painter.drawImage(x,y,patch); painter.end();
+    void acceptPatch(int seq,int incomingGeneration,int index,int x,int y,int w,int h,QByteArrayView pixels) {
+        if(map.isNull() || incomingGeneration!=generation || seq<sequence ||
+            x<0 || y<0 || w<=0 || h<=0 || w>32 || h>32 ||
+            x>map.width()-w || y>map.height()-h || index<0 || index>=patchCount ||
+            pixels.size()!=w*h*3) return;
+        const auto *rgb=reinterpret_cast<const uchar*>(pixels.data());
+        for(int row=0; row<h; ++row) {
+            auto *out=reinterpret_cast<QRgb*>(map.scanLine(y+row))+x;
+            for(int col=0; col<w; ++col,rgb+=3) out[col]=qRgb(rgb[0],rgb[1],rgb[2]);
+        }
         receivedPatches.insert(index);
         updateInfo(); update();
+    }
+    void acceptPatch(const QJsonObject &obj) {
+        const auto raw=QByteArray::fromBase64(obj.value("pixels").toString().toLatin1());
+        acceptPatch(obj.value("seq").toInt(),obj.value("generation").toInt(-1),
+            obj.value("patchIndex").toInt(-1),obj.value("patchX").toInt(-1),obj.value("patchY").toInt(-1),
+            obj.value("width").toInt(),obj.value("height").toInt(),raw);
+    }
+    void acceptBinaryPatch(QByteArrayView data,QByteArrayView signature) {
+        constexpr qsizetype headerFields=7*sizeof(qint32);
+        if(data.size()<signature.size()+headerFields || !data.startsWith(signature)) return;
+        const auto *header=data.data()+signature.size();
+        const auto field=[header](int index){return qFromLittleEndian<qint32>(header+index*sizeof(qint32));};
+        acceptPatch(field(0),field(1),field(2),field(3),field(4),field(5),field(6),
+            data.sliced(signature.size()+headerFields));
     }
 protected:
     bool event(QEvent *event) override {
@@ -388,6 +403,7 @@ public:
 
 class Panel : public QWidget {
     QString token;
+    QByteArray patchSignature;
     QUdpSocket socket;
     QElapsedTimer age, mapRequestAge;
     quint16 gamePort=0;
@@ -494,7 +510,7 @@ class Panel : public QWidget {
         refreshBuffs(obj);
     }
 public:
-    Panel(quint16 port, QString session) : token(std::move(session)) {
+    Panel(quint16 port, QString session) : token(std::move(session)), patchSignature("TDP\x01"+token.toUtf8()) {
         setWindowTitle("Terraria Dual Screen Steam");
         resize(620,540);
         setFont(QFont("Sans Serif", 12));
@@ -578,7 +594,12 @@ public:
             while (socket.hasPendingDatagrams()) {
                 auto d = socket.receiveDatagram(60001);
                 if (d.senderAddress() != QHostAddress::LocalHost) continue;
-                auto obj = decode(d.data(),token);
+                const auto data=d.data();
+                if(data.startsWith("TDP\x01")) {
+                    if(connected && d.senderPort()==gamePort) map->acceptBinaryPatch(data,patchSignature);
+                    continue;
+                }
+                auto obj = decode(data,token);
                 if (obj.value("kind").toString() == "state") { gamePort=d.senderPort(); state(obj); }
                 else if (connected && obj.value("kind").toString() == "map") map->accept(obj);
                 else if (connected && obj.value("kind").toString() == "map_patch") map->acceptPatch(obj);
@@ -628,6 +649,18 @@ int main(int argc, char **argv)
         patch.insert("generation",0); patch.insert("pixels",QString::fromLatin1(QByteArray(12,0).toBase64()));
         view.acceptPatch(patch);
         if(view.detailPixelForTest(0,0)!=QColor(255,0,0)) return 8;
+        const QByteArray signature("TDP\x01test");
+        QByteArray binary=signature;
+        for(qint32 field:{0,1,0,1,1,1,1}) {
+            char encoded[sizeof(qint32)];
+            qToLittleEndian(field,encoded);
+            binary.append(encoded,sizeof(encoded));
+        }
+        binary.append(QByteArray::fromHex("112233"));
+        view.acceptBinaryPatch(binary,"TDP\x01wrong");
+        if(view.detailPixelForTest(1,1)!=QColor(255,0,0)) return 10;
+        view.acceptBinaryPatch(binary,signature);
+        if(view.detailPixelForTest(1,1)!=QColor(17,34,51)) return 11;
         view.follow();
         auto req=view.requestPayload();
         if(req.value("mode").toString()!="follow" || req.value("centerX").toInt()!=1000 || req.value("seq").toInt()!=1) return 4;

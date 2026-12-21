@@ -108,7 +108,9 @@ namespace TerrariaDSVanilla
         private static int viewX, viewY, viewStep = 2, viewSequence;
         private static MapJob mapJob;
         private static MapFrame mapFrame;
-        private static bool viewActive;
+        private static bool viewActive, binaryPatches;
+        private static byte[] patchPacket;
+        private static int patchHeaderSize;
         private static int generation, mapPlayerX, mapPlayerY;
         private static long nextItems, nextFullItems, nextProfile;
         private static bool profile;
@@ -154,6 +156,12 @@ namespace TerrariaDSVanilla
                 !int.TryParse(Environment.GetEnvironmentVariable("TERRARIADS_PORT"), out port) ||
                 port < 1024 || port > 65535) return false;
             destination = new IPEndPoint(IPAddress.Loopback, port);
+            byte[] session = System.Text.Encoding.UTF8.GetBytes(token);
+            patchHeaderSize = 4 + session.Length + 7 * sizeof(int);
+            patchPacket = new byte[patchHeaderSize + PatchSize * PatchSize * 3];
+            patchPacket[0] = (byte)'T'; patchPacket[1] = (byte)'D';
+            patchPacket[2] = (byte)'P'; patchPacket[3] = 1;
+            Buffer.BlockCopy(session, 0, patchPacket, 4, session.Length);
             mapEnabled = Environment.GetEnvironmentVariable("TERRARIADS_MAP") != "0";
             profile = Environment.GetEnvironmentVariable("TERRARIADS_PROFILE") == "1";
             return true;
@@ -473,6 +481,7 @@ namespace TerrariaDSVanilla
                     viewY = Math.Max(0, Math.Min(20000, Int(obj["centerY"])));
                     viewStep = Math.Max(1, Math.Min(128, Int(obj["step"])));
                     viewActive = !obj.ContainsKey("active") || Bool(obj["active"]);
+                    binaryPatches = obj.TryGetValue("binaryPatches", out object binary) && Bool(binary);
                     mapJob = null;
                     mapFrame = null;
                     nextMap = now;
@@ -490,6 +499,7 @@ namespace TerrariaDSVanilla
             viewSequence = 0;
             viewStep = 2;
             viewActive = false;
+            binaryPatches = false;
             nextItems = nextFullItems = 0;
             Inventory.Reset(); Equipment.Reset(); Dyes.Reset(); BuffNames.Clear();
         }
@@ -498,6 +508,36 @@ namespace TerrariaDSVanilla
         {
             byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Json.Serialize(payload));
             if (bytes.Length <= 60000 && socket != null) socket.SendTo(bytes, destination);
+        }
+
+        private static void WritePatchInt(ref int offset, int value)
+        {
+            patchPacket[offset++] = (byte)value;
+            patchPacket[offset++] = (byte)(value >> 8);
+            patchPacket[offset++] = (byte)(value >> 16);
+            patchPacket[offset++] = (byte)(value >> 24);
+        }
+
+        private static void SendPatch(MapJob job)
+        {
+            var frame = job.Frame;
+            if (!binaryPatches)
+            {
+                SendMapPacket(new { version = 1, kind = "map_patch", token, width = job.Width, height = job.Height,
+                    pixels = Convert.ToBase64String(job.Pixels), patchX = job.X, patchY = job.Y,
+                    seq = frame.Sequence, generation = frame.Generation, patchIndex = frame.PatchIndex });
+                return;
+            }
+            int offset = patchHeaderSize - 7 * sizeof(int);
+            WritePatchInt(ref offset, frame.Sequence);
+            WritePatchInt(ref offset, frame.Generation);
+            WritePatchInt(ref offset, frame.PatchIndex);
+            WritePatchInt(ref offset, job.X);
+            WritePatchInt(ref offset, job.Y);
+            WritePatchInt(ref offset, job.Width);
+            WritePatchInt(ref offset, job.Height);
+            Buffer.BlockCopy(job.Pixels, 0, patchPacket, offset, job.Pixels.Length);
+            socket.SendTo(patchPacket, 0, offset + job.Pixels.Length, SocketFlags.None, destination);
         }
 
         // A follow frame is aligned to the detail patch grid when the sample
@@ -707,11 +747,14 @@ namespace TerrariaDSVanilla
                 int fullW = job.Preview ? f.Width : f.DetailW, fullH = job.Preview ? f.Height : f.DetailH;
                 int q = Math.Min(f.SpanX / fullW, f.SpanY / fullH) / 4;
                 int[] xs=job.Preview?f.PreviewXs:f.DetailXs, ys=job.Preview?f.PreviewYs:f.DetailYs;
+                int column = job.Index % job.Width, row = job.Index / job.Width;
+                int wy = row < job.Height ? ys[job.Y + row] : 0;
                 while (job.Index < end)
                 {
-                    int ix = job.X + job.Index % job.Width, iy = job.Y + job.Index / job.Width;
-                    int wx = xs[ix], wy = ys[iy];
-                    int rgb = Sample(f, wx, wy);
+                    int wx = xs[job.X + column];
+                    // Every precomputed center is inside the viewport. Only the
+                    // optional displaced probes below need the bounds check.
+                    int rgb = mapPixel(f.Map, wx, wy);
                     if (rgb == 0 && q >= 4)
                     {
                         rgb = Sample(f, wx-q, wy-q);
@@ -724,6 +767,11 @@ namespace TerrariaDSVanilla
                     job.Pixels[offset+1] = (byte)(rgb >> 8);
                     job.Pixels[offset+2] = (byte)rgb;
                     job.Index++;
+                    if (++column == job.Width && job.Index < end)
+                    {
+                        column = 0;
+                        wy = ys[job.Y + ++row];
+                    }
                     if (job.Index % 16 == 0 && Stopwatch.GetTimestamp() - start >= budget) break;
                 }
                 if (job.Index < job.Width * job.Height) return;
@@ -751,9 +799,7 @@ namespace TerrariaDSVanilla
                     var previous = f.LastPatches[f.PatchIndex];
                     if (f.ForceSend || previous == null || !EqualPixels(previous, job.Pixels))
                     {
-                        SendMapPacket(new { version = 1, kind = "map_patch", token, width = job.Width, height = job.Height,
-                            pixels = Convert.ToBase64String(job.Pixels), patchX = job.X, patchY = job.Y,
-                            seq = f.Sequence, generation = f.Generation, patchIndex = f.PatchIndex });
+                        SendPatch(job);
                         f.LastPatches[f.PatchIndex] = job.Pixels;
                     }
                     if (f.QueueIndex >= f.Queue.Length)
