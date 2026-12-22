@@ -83,6 +83,14 @@ With the same option, **Sort** appears under the inventory grid while no item is
 
 Boss summons and other items that need the game's use animation are not usable from the panel. Sort, favourite, split, drop and use were verified on the CachyOS Linux client.
 
+## Info accessories, hearts and pause
+
+These need no launch option. When info accessories are active (watch, weather radio, sextant, fish finder, metal detector, lifeform analyzer, radar, tally counter, DPS meter, stopwatch, compass and depth meter), their readings appear as a row of chips under the buffs, with the game's own icons and text. Tap any chip to list them all. A reading the game's info bar is set to hide stays hidden, except while the inventory is open, as in the game. The readings use the same game fields and text as the info bar, recalculated by the bridge; the stopwatch shows the game's own rolling average, and the radar and lifeform analyzer show the game's last scan.
+
+Tap the health or mana bar to switch to the game's classic hearts and stars, including golden hearts above 400 life; tap the hearts to go back. The choice is remembered.
+
+**Pause** opens the game's in-game settings window, which pauses single-player like the Esc menu. It closes any open chest or NPC dialog, as the game does. **Resume** closes it again and restores the inventory to how it was. If the panel stops responding for five seconds, the bridge closes the window it opened.
+
 ## Map waypoints
 
 The Map tab can mark up to 30 waypoints per world. Waypoints need no launch option and do not change the game or the save. **Mark here** drops one at the player's position. To place one anywhere on the map, tap **Mark** and then tap the map. Tap a waypoint to select it. The line under the map shows how far it is from the player in tiles, for example "W2 379 east, 81 up". Waypoints outside the current view appear as arrows on the edge of the map. **Delete** removes the selected waypoint. Waypoints are stored in `~/.local/share/terrariads-panel/waypoints.json`, keyed by the world's unique ID, so worlds with the same name stay separate. Marking, distances, deleting and keeping waypoints across a restart were verified on the CachyOS Linux client.
@@ -115,15 +123,14 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. Top bar: info accessory readings (watch, depth meter, compass and others) with a full list, a hearts and stars view, and pause.
-2. Map: town NPC heads, boss icons with health, and long-press block names.
-3. Equipment: accessory, armour and wing visibility toggles, pet and light toggles, loadout switching, and ending buffs from the buff row.
-4. Crafting: a Guide lookup of what makes and uses an item, banner claiming, and hold-to-repeat crafting.
-5. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
-6. Chat with an on-screen keyboard, emotes, and the bestiary.
-7. Inventory drag and drop, edge gestures and reforge percentages in the item window.
-8. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
-9. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
+1. Map: town NPC heads, boss icons with health, and long-press block names.
+2. Equipment: accessory, armour and wing visibility toggles, pet and light toggles, loadout switching, and ending buffs from the buff row.
+3. Crafting: a Guide lookup of what makes and uses an item, banner claiming, and hold-to-repeat crafting.
+4. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
+5. Chat with an on-screen keyboard, emotes, and the bestiary.
+6. Inventory drag and drop, edge gestures and reforge percentages in the item window.
+7. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
+8. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 

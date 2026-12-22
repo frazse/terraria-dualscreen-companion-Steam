@@ -349,6 +349,53 @@ protected:
     }
 };
 
+// Life and mana as the game's classic hearts and stars, drawn from the installed textures.
+class HeartsView : public QWidget {
+    QImage heart, goldHeart, star;
+    int life=0, lifeMax=100, mana=0, manaMax=20;
+    // Partially filled icons fade, as in the game's classic display.
+    void row(QPainter &p,const QImage &image,const QImage &alt,int alts,int count,double each,int value,QRect area) {
+        if(count<=0) return;
+        const int perRow=qMin(count,10), rows=(count+9)/10;
+        const int size=qMax(8,qMin(area.width()/perRow,area.height()/rows)-2);
+        for(int i=0;i<count;++i) {
+            const double fill=qBound(0.0,(value-i*each)/each,1.0);
+            const QRect cell(area.x()+(i%10)*(size+2),area.y()+(i/10)*(size+2),size,size);
+            const QImage &icon=i<alts && !alt.isNull() ? alt : image;
+            p.setOpacity(0.25+0.75*fill);
+            if(icon.isNull()) { p.setBrush(QColor(&image==&star ? "#466ba1" : "#c0444c")); p.setPen(Qt::NoPen); p.drawEllipse(cell.adjusted(2,2,-2,-2)); }
+            else p.drawImage(cell,icon);
+        }
+        p.setOpacity(1);
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        const QRect area=rect().adjusted(2,2,-2,-2);
+        const int split=area.width()*2/3;
+        // 20 life per heart up to 400; above that each golden heart stands for 25.
+        const int hearts=qBound(1,lifeMax>400 ? 20 : lifeMax/20,20);
+        const int golden=lifeMax>400 ? qBound(0,(lifeMax-400)/5,20) : 0;
+        row(p,heart,goldHeart,golden,hearts,double(lifeMax)/hearts,life,QRect(area.x(),area.y(),split-8,area.height()));
+        const int stars=qBound(1,manaMax/20,20);
+        row(p,star,{},0,stars,double(manaMax)/stars,mana,QRect(area.x()+split,area.y(),area.width()-split,area.height()));
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override { if(onTap) onTap(); e->accept(); }
+public:
+    std::function<void()> onTap;
+    explicit HeartsView(const QString &images) {
+        heart=readTerrariaTexture(QDir(images).filePath("Heart.xnb"));
+        goldHeart=readTerrariaTexture(QDir(images).filePath("Heart2.xnb"));
+        star=readTerrariaTexture(QDir(images).filePath("Mana.xnb"));
+        setMinimumHeight(44);
+        setToolTip("Tap to show bars");
+    }
+    void setValues(int l,int lm,int m,int mm) {
+        if(l==life && lm==lifeMax && m==mana && mm==manaMax) return;
+        life=l; lifeMax=qMax(1,lm); mana=m; manaMax=qMax(1,mm); update();
+    }
+};
+
 class ItemGrid : public QWidget {
     bool equipment, chest=false;
     int chestSize=0;
@@ -836,6 +883,62 @@ class Panel : public QWidget {
     QTextBrowser *detailText=nullptr;
     int inspectionRequest=0;
     QSet<QString> itemActions;
+    HeartsView *hearts=nullptr;
+    QWidget *vitalsBars=nullptr;
+    QScrollArea *infoStrip=nullptr;
+    QHBoxLayout *infoLayout=nullptr;
+    QJsonArray shownInfo;
+    QPushButton *pauseButton=nullptr;
+    bool showHearts=false, onMapTab=false, pauseAvailable=false;
+    void updateVitalsMode() {
+        vitalsBars->setVisible(!onMapTab && !showHearts);
+        hearts->setVisible(!onMapTab && showHearts);
+    }
+    void toggleHearts() {
+        showHearts=!showHearts;
+        QSettings("terrariads-panel","panel").setValue("vitals/hearts",showHearts);
+        updateVitalsMode();
+    }
+    // Info accessory readings, one tappable chip each; a tap lists them all.
+    void refreshInfo(const QJsonArray &info) {
+        if(info==shownInfo) return;
+        shownInfo=info;
+        while(infoLayout->count()>1) {
+            auto *item=infoLayout->takeAt(0);
+            delete item->widget();
+            delete item;
+        }
+        for(const auto value:info) {
+            const auto reading=value.toObject();
+            auto *chip=new QToolButton;
+            chip->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            chip->setText(reading.value("text").toString());
+            chip->setAccessibleName(reading.value("name").toString());
+            const auto icon=infoIcon(reading.value("icon").toInt());
+            if(!icon.isNull()) { chip->setIcon(QPixmap::fromImage(icon)); chip->setIconSize(QSize(20,20)); }
+            chip->setMinimumHeight(30);
+            connect(chip,&QToolButton::clicked,this,[this]{showInfoList();});
+            infoLayout->insertWidget(infoLayout->count()-1,chip);
+        }
+        infoStrip->setVisible(!onMapTab && !info.isEmpty());
+    }
+    QImage infoIcon(int index) {
+        const QString key=QString("InfoIcon_%1").arg(index);
+        if(auto *cached=icons.object(key)) return *cached;
+        const QImage image=readTerrariaTexture(QDir(images).filePath("UI/"+key+".xnb"));
+        icons.insert(key,new QImage(image),qMax(256,int(image.sizeInBytes())));
+        return image;
+    }
+    void showInfoList() {
+        QStringList lines;
+        for(const auto value:shownInfo) {
+            const auto reading=value.toObject();
+            lines<<reading.value("name").toString()+"\n  "+reading.value("text").toString();
+        }
+        openDetails("Info accessories","");
+        detailText->setProperty("waiting",false);
+        detailText->setPlainText("Info accessories\n\n"+lines.join("\n\n"));
+    }
     // The inventory item the details page shows; actions there apply only to it.
     QWidget *itemActionRow=nullptr;
     QPushButton *favoriteButton=nullptr, *splitButton=nullptr, *dropButton=nullptr, *useButton=nullptr;
@@ -1173,11 +1276,17 @@ class Panel : public QWidget {
         if(inventoryControl) controls<<"inventory";
         status->setText(obj.value("dead").toBool() ? "Respawning" : showFeedback ? actionFeedback :
                         controls.isEmpty() ? "Live · read-only" : "Live · "+controls.join(" + ")+" control");
-        if(hp->isVisible()) {
+        if(!onMapTab) {
             stats->setText("Defense  " + QString::number(obj.value("defense").toInt()));
             setBar(hp, obj, "health", "maxHealth", "HP");
             setBar(mana, obj, "mana", "maxMana", "Mana");
+            hearts->setValues(obj.value("health").toInt(),obj.value("maxHealth").toInt(),
+                              obj.value("mana").toInt(),obj.value("maxMana").toInt());
+            refreshInfo(obj.value("info").toArray());
         }
+        pauseAvailable=obj.value("pauseControl").toBool();
+        pauseButton->setVisible(!onMapTab && pauseAvailable);
+        pauseButton->setText(obj.value("paused").toBool() ? "Resume" : "Pause");
         // Partial packets retain the last complete inventory; a full refresh is
         // repeated by the bridge to recover from dropped localhost packets.
         if(obj.contains("inventory")) inventoryData=obj.value("inventory").toArray();
@@ -1216,6 +1325,10 @@ class Panel : public QWidget {
     }
 protected:
     void resizeEvent(QResizeEvent *) override { if(detailsPage) detailsPage->setGeometry(rect()); }
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if((watched==hp || watched==mana) && event->type()==QEvent::MouseButtonRelease) { toggleHearts(); return true; }
+        return QWidget::eventFilter(watched,event);
+    }
 public:
     Panel(quint16 port, QString session) : token(std::move(session)), patchSignature("TDP\x01"+token.toUtf8()) {
         setWindowTitle("Terraria Dual Screen Steam");
@@ -1233,12 +1346,29 @@ public:
         layout->addWidget(status);
         hp = new QProgressBar; hp->setObjectName("hp");
         mana = new QProgressBar; mana->setObjectName("mana");
-        auto *vitals=new QHBoxLayout;
+        vitalsBars=new QWidget;
+        auto *vitals=new QHBoxLayout(vitalsBars);
+        vitals->setContentsMargins(0,0,0,0);
         vitals->addWidget(hp); vitals->addWidget(mana);
-        layout->addLayout(vitals);
+        layout->addWidget(vitalsBars);
+        hearts=new HeartsView(images);
+        hearts->onTap=[this]{toggleHearts();};
+        layout->addWidget(hearts);
+        for(auto *bar:{hp,mana}) { bar->installEventFilter(this); bar->setToolTip("Tap to show hearts and stars"); }
+        showHearts=QSettings("terrariads-panel","panel").value("vitals/hearts",false).toBool();
+        updateVitalsMode();
         auto *worldInfo=new QHBoxLayout;
         stats = new QLabel("Defense —");
         worldInfo->addWidget(stats);
+        pauseButton=new QPushButton("Pause");
+        pauseButton->setMinimumHeight(30); pauseButton->hide();
+        connect(pauseButton,&QPushButton::clicked,this,[this]{
+            if(!gamePort) return;
+            const bool on=pauseButton->text()=="Pause";
+            auto request=QJsonObject{{"version",1},{"kind","pause"},{"token",token},{"on",on}};
+            socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+        });
+        worldInfo->addWidget(pauseButton);
         location = new QLabel;
         location->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
         worldInfo->addWidget(location,1);
@@ -1259,6 +1389,21 @@ public:
         buffLayout->addWidget(buffHint,1);
         buffStrip->setWidget(buffContent);
         layout->addWidget(buffStrip);
+        infoStrip=new QScrollArea;
+        infoStrip->setFrameShape(QFrame::NoFrame);
+        infoStrip->setWidgetResizable(true);
+        infoStrip->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        infoStrip->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        infoStrip->setFixedHeight(34);
+        QScroller::grabGesture(infoStrip->viewport(),QScroller::TouchGesture);
+        auto *infoContent=new QWidget;
+        infoLayout=new QHBoxLayout(infoContent);
+        infoLayout->setContentsMargins(0,0,0,0);
+        infoLayout->setSizeConstraint(QLayout::SetMinimumSize);
+        infoLayout->addStretch(1);
+        infoStrip->setWidget(infoContent);
+        infoStrip->hide();
+        layout->addWidget(infoStrip);
         tabs = new QTabWidget;
         auto load=[this](const QString &kind,int type){return loadIcon(kind,type);};
         inventory = new ItemGrid(false,load); gear = new ItemGrid(true,load); map = new MapView;
@@ -1413,7 +1558,9 @@ public:
         connect(tabs,&QTabWidget::currentChanged,this,[this,mapPage](int index){
             bool mapActive=tabs->widget(index)==mapPage;
             map->setActive(mapActive);
-            hp->setVisible(!mapActive); mana->setVisible(!mapActive); stats->setVisible(!mapActive);
+            onMapTab=mapActive; updateVitalsMode();
+            infoStrip->setVisible(!mapActive && !shownInfo.isEmpty()); pauseButton->setVisible(!mapActive && pauseAvailable);
+            stats->setVisible(!mapActive);
             buffStrip->setVisible(!mapActive); location->setVisible(!mapActive);
             refreshItems();
             if(tabs->widget(index)==craftPage) { requestRecipes(); craftRefresh.start(2000); }
@@ -1455,6 +1602,7 @@ public:
                 inventory->setHotbarControl(false); inventory->setInventoryControl(false);
                 inventory->setEquipControl(false); gear->setEquipControl(false); inventory->setTrashControl(false);
                 itemActions.clear(); inventory->setSortControl(false); chestSort->hide();
+                pauseAvailable=false; pauseButton->hide(); refreshInfo({});
                 setOpenChest(-1); chestGrid->setStoreControl(false);
                 craftControl=false; tabs->setTabVisible(tabs->indexOf(craftPage),false);
                 recipeList->clear(); shownRecipes={}; updateCraftButtons();

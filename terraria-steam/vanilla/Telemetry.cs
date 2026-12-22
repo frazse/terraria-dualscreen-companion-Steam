@@ -119,6 +119,7 @@ namespace TerrariaDSVanilla
             ConfigureHotbar(game);
             ConfigureInventory(game);
             ConfigureHud(game);
+            ConfigureInfo(game);
             if (lang != null) buffName = lang.GetMethod("GetBuffName", Flags, null, new[] { typeof(int) }, null);
         }
 
@@ -1232,6 +1233,191 @@ namespace TerrariaDSVanilla
         }
 
         // A request changes only the companion's map viewport, never the game or its camera.
+        // Info accessory readings, built from the same fields and text keys the game's info bar uses.
+        private static MethodInfo textValue, npcName, mapObjectName, tileToLookup, bannerToNpc, killCount,
+            getDps, optionsOpen, optionsClose;
+        private static Array interText;
+        private static Type sandstorm;
+        private static bool pausedByPanel, inventoryBeforePause;
+        private static readonly string[] MoonPhases = { "FullMoon", "WaningGibbous", "ThirdQuarter", "WaningCrescent",
+            "NewMoon", "WaxingCrescent", "FirstQuarter", "WaxingGibbous" };
+
+        private static void ConfigureInfo(Assembly game)
+        {
+            textValue = game.GetType("Terraria.Localization.Language")?.GetMethod("GetTextValue", Flags, null,
+                new[] { typeof(string), typeof(object[]) }, null);
+            var langType = game.GetType("Terraria.Lang");
+            interText = langType?.GetField("inter", Flags)?.GetValue(null) as Array;
+            npcName = langType?.GetMethod("GetNPCNameValue", Flags, null, new[] { typeof(int) }, null);
+            mapObjectName = langType?.GetMethod("GetMapObjectName", Flags, null, new[] { typeof(int) }, null);
+            tileToLookup = game.GetType("Terraria.Map.MapHelper")?.GetMethod("TileToLookup", Flags, null, new[] { typeof(int), typeof(int) }, null);
+            var banners = game.GetType("Terraria.GameContent.BannerSystem");
+            bannerToNpc = banners?.GetMethod("BannerToNPC", Flags, null, new[] { typeof(int) }, null);
+            killCount = banners?.GetMethod("GetKillCount", Flags, null, new[] { typeof(int) }, null);
+            getDps = game.GetType("Terraria.Player")?.GetMethod("getDPS", Flags, null, Type.EmptyTypes, null);
+            sandstorm = game.GetType("Terraria.GameContent.Events.Sandstorm");
+            var options = game.GetType("Terraria.IngameOptions");
+            optionsOpen = options?.GetMethod("Open", Flags, null, Type.EmptyTypes, null);
+            optionsClose = options?.GetMethod("Close", Flags, null, Type.EmptyTypes, null);
+            if (textValue == null || interText == null) log("Info accessory readings unavailable");
+        }
+
+        private static string T(string key, params object[] args) =>
+            Str(textValue.Invoke(null, new object[] { "GameUI." + key, args }));
+
+        private static string Label(int index) =>
+            interText != null && index < interText.Length ? Str(Read(interText.GetValue(index), "Value")) : "";
+
+        private static List<object> InfoReadings(object player)
+        {
+            var list = new List<object>();
+            if (textValue == null || interText == null) return list;
+            var hidden = Read(player, "hideInfo") as bool[];
+            bool inventory = Bool(Static("playerInventory"));
+            bool Shown(int index) => hidden == null || index >= hidden.Length || !hidden[index] || inventory;
+            void Add(int icon, int label, string text) { if (!string.IsNullOrEmpty(text)) list.Add(new { icon, name = Label(label), text }); }
+            var position = Read(player, "position");
+            float px = Convert.ToSingle(Read(position, "X")), py = Convert.ToSingle(Read(position, "Y"));
+            int width = Int(Read(player, "width")), height = Int(Read(player, "height"));
+
+            int watch = Int(Read(player, "accWatch"));
+            if (watch > 0 && Shown(0))
+            {
+                double hours = Convert.ToDouble(Static("time"));
+                double watchTime = Convert.ToDouble(Read(player, "accWatchTime"));
+                if (watchTime != 0.0) hours = watchTime;
+                if (!Bool(Static("dayTime"))) hours += 54000.0;
+                hours = hours / 86400.0 * 24.0 - 7.5 - 12.0;
+                if (hours < 0.0) hours += 24.0;
+                string half = Str(textValue.Invoke(null, new object[] { hours >= 12.0 ? "GameUI.TimePastMorning" : "GameUI.TimeAtMorning", new object[0] }));
+                int hour = (int)hours, minutes = (int)((hours - hour) * 60.0);
+                string minuteText = watch == 1 ? "00" : watch == 2 ? (minutes < 30 ? "00" : "30") : minutes.ToString("00");
+                if (hour > 12) hour -= 12;
+                if (hour == 0) hour = 12;
+                Add(0, 95, hour + ":" + minuteText + " " + half);
+            }
+            if (Bool(Read(player, "accWeatherRadio")) && Shown(1))
+            {
+                float rain = Convert.ToSingle(Static("maxRaining"));
+                int clouds = Int(Static("numClouds"));
+                string text = Bool(Static("IsItStorming")) ? T("Storm") : rain > 0.6 ? T("HeavyRain") : rain >= 0.2 ? T("Rain")
+                    : rain > 0f ? T("LightRain") : Convert.ToSingle(Static("cloudBGActive")) > 0f ? T("Overcast")
+                    : clouds > 90 ? T("MostlyCloudy") : clouds > 55 ? T("Cloudy") : clouds <= 15 ? T("Clear") : T("PartlyCloudy");
+                int wind = (int)(Convert.ToSingle(Static("windSpeedCurrent")) * 50f);
+                if (wind < 0) text += T("EastWind", Math.Abs(wind));
+                else if (wind > 0) text += T("WestWind", wind);
+                if (sandstorm != null && Bool(Read(sandstorm, null, "Happening"))) text += " · " + T("Sandstorm");
+                Add(1, 96, text);
+            }
+            if (Bool(Read(player, "accCalendar")) && Shown(7))
+            {
+                int phase = Int(Static("moonPhase"));
+                Add(Bool(Static("eclipse")) && Bool(Static("dayTime")) ? 8 : 7, 102, phase >= 0 && phase < 8 ? T(MoonPhases[phase]) : "");
+            }
+            if (Bool(Read(player, "accFishFinder")) && Shown(2)) Add(2, 97, Str(Read(player, "displayedFishingInfo")));
+            if (Bool(Read(player, "accOreFinder")) && Shown(10))
+            {
+                int ore = Int(Read(Static("PlayerSceneMetrics"), "BestOreType"));
+                string text = T("NoTreasureNearby");
+                if (ore > 0 && mapObjectName != null && tileToLookup != null)
+                    text = T("OreDetected", Str(mapObjectName.Invoke(null, new[] { tileToLookup.Invoke(null, new object[] { ore, 0 }) })));
+                Add(10, 104, text);
+            }
+            var npcs = Static("npc") as Array;
+            if (Bool(Read(player, "accCritterGuide")) && Shown(11))
+            {
+                int index = Int(Read(player, "accCritterGuideNumber"));
+                var npc = npcs != null && index >= 0 && index < npcs.Length ? npcs.GetValue(index) : null;
+                Add(11, 105, npc != null && Bool(Read(npc, "active")) && Int(Read(npc, "rarity")) > 0
+                    ? Str(Read(npc, "GivenOrTypeName")) : T("NoRareCreatures"));
+            }
+            if (Bool(Read(player, "accThirdEye")) && Shown(5))
+            {
+                int enemies = Int(Read(player, "accThirdEyeNumber"));
+                Add(5, 100, enemies == 0 ? T("NoEnemiesNearby") : enemies == 1 ? T("OneEnemyNearby") : T("EnemiesNearby", enemies));
+            }
+            if (Bool(Read(player, "accJarOfSouls")) && Shown(6))
+            {
+                int banner = Int(Read(player, "lastCreatureHit"));
+                Add(6, 101, banner <= 0 || npcName == null || bannerToNpc == null || killCount == null ? T("NoKillCount")
+                    : Str(npcName.Invoke(null, new[] { bannerToNpc.Invoke(null, new object[] { banner }) })) + ": " +
+                      Int(killCount.Invoke(null, new object[] { banner })));
+            }
+            if (Bool(Read(player, "accDreamCatcher")) && Shown(12) && getDps != null)
+            {
+                int dps = Int(getDps.Invoke(player, null));
+                Add(12, 106, dps == 0 ? T("NoDPS") : T("DPS", dps));
+            }
+            if (Bool(Read(player, "accStopwatch")) && Shown(9))
+            {
+                // The game's info bar keeps a rolling average in speedSlice; its tail holds the last average.
+                var slices = Read(player, "speedSlice") as float[];
+                if (slices != null && slices.Length > 0)
+                {
+                    float speed = slices[slices.Length - 1] * 216000f / 42240f;
+                    if (!Bool(Read(player, "merman")) && !Bool(Read(player, "ignoreWater")))
+                    {
+                        if (Bool(Read(player, "honeyWet"))) speed /= 4f;
+                        else if (Bool(Read(player, "shimmerWet"))) speed *= 0.375f;
+                        else if (Bool(Read(player, "wet")) && !Bool(Read(player, "trident"))) speed /= 2f;
+                    }
+                    Add(9, 103, T("Speed", Math.Round(speed)));
+                }
+            }
+            int maxX = Int(Static("maxTilesX")), maxY = Int(Static("maxTilesY"));
+            if (Int(Read(player, "accCompass")) > 0 && Shown(3))
+            {
+                int east = (int)((px + width / 2) * 2f / 16f - maxX);
+                Add(3, 98, east > 0 ? T("CompassEast", east) : east < 0 ? T("CompassWest", -east) : T("CompassCenter"));
+            }
+            if (Int(Read(player, "accDepthMeter")) > 0 && Shown(4))
+            {
+                double surface = Convert.ToDouble(Static("worldSurface")), rock = Convert.ToDouble(Static("rockLayer"));
+                float bottom = py + height;
+                int depth = (int)((double)(bottom * 2f / 16f) - surface * 2.0);
+                float scale = maxX / 4200f; scale *= scale;
+                float space = (float)(((py + height / 2f) / 16f - (65f + 10f * scale)) / (surface / 5.0));
+                string layer = bottom > (maxY - 204) * 16 ? T("LayerUnderworld") : bottom > rock * 16.0 ? T("LayerCaverns")
+                    : depth > 0 ? T("LayerUnderground") : space >= 1f ? T("LayerSurface") : T("LayerSpace");
+                depth = Math.Abs(depth);
+                Add(4, 99, (depth != 0 ? T("Depth", depth) : T("DepthLevel")) + " " + layer);
+            }
+            return list;
+        }
+
+        // A failing reading must never stop the state packets; it is switched off instead.
+        private static List<object> SafeInfoReadings(object player)
+        {
+            try { return InfoReadings(player); }
+            catch (Exception ex)
+            {
+                log("Info accessory readings disabled: " + (ex.InnerException ?? ex).Message);
+                textValue = null;
+                return new List<object>();
+            }
+        }
+
+        // Pausing opens the game's own in-game settings, which pauses single-player.
+        private static void SetPause(bool on)
+        {
+            if (optionsOpen == null || optionsClose == null) return;
+            bool open = Bool(Static("ingameOptionsWindow"));
+            if (on && !open)
+            {
+                inventoryBeforePause = Bool(Static("playerInventory"));
+                optionsOpen.Invoke(null, null);
+                pausedByPanel = true;
+            }
+            else if (!on && open && pausedByPanel)
+            {
+                optionsClose.Invoke(null, null);
+                (Member(main, "playerInventory") as FieldInfo)?.SetValue(null, inventoryBeforePause);
+                pausedByPanel = false;
+            }
+            else if (!on && open) optionsClose.Invoke(null, null);
+            if (!Bool(Static("ingameOptionsWindow"))) pausedByPanel = false;
+        }
+
         // Optional top-screen HUD hiding. Only the parts the panel shows are hidden, and
         // only while the panel is heard from; otherwise the game's own layers return.
         private const int HudBars = 1, HudHotbar = 2, HudMinimap = 4;
@@ -1366,6 +1552,7 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "chest_store") { StoreInChest(player, obj); continue; }
                     if (Str(kind) == "chest_action") { ChestAction(player, obj); continue; }
                     if (Str(kind) == "item_action") { ItemAction(player, obj); continue; }
+                    if (Str(kind) == "pause") { SetPause(Bool(obj["on"])); nextItems = 0; continue; }
                     if (Str(kind) == "inventory_trash")
                     {
                         TrashInventoryItem(player, obj);
@@ -1756,7 +1943,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"worldId",WorldId()}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"itemActions",itemActions.ToArray()}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"itemActions",itemActions.ToArray()}, {"paused",Bool(Static("ingameOptionsWindow"))}, {"pauseControl",optionsOpen != null && optionsClose != null}, {"info",SafeInfoReadings(player)}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;
@@ -1795,6 +1982,8 @@ namespace TerrariaDSVanilla
                     if (!first) { first = true; log("First state packet sent"); }
                     ReadPanelRequests(player, now);
                     ApplyHud(now - panelSeen < 5000 ? hudRequested : 0);
+                    // A pause from the panel never outlives the panel.
+                    if (pausedByPanel && now - panelSeen >= 5000) SetPause(false);
                     TrySendMap(tileX, tileY, now);
                 }
             }
