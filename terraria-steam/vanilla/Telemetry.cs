@@ -43,6 +43,8 @@ namespace TerrariaDSVanilla
         private static bool firstMap, mapEnabled, mapUnsupported;
         private static string viewMode = "overview";
         private static int viewX, viewY, viewStep = 2, viewSequence;
+        // Preview grid shaped like the panel's map box; detail is four times finer.
+        private static int viewCols = MapWidth, viewRows = MapHeight;
         private static MapJob mapJob;
         private static MapFrame mapFrame;
         private static bool viewActive, binaryPatches;
@@ -60,7 +62,7 @@ namespace TerrariaDSVanilla
         private static int shownChest = -1;
         private static readonly Dictionary<int, string> BuffNames = new Dictionary<int, string>();
         private static readonly byte[] RequestBuffer = new byte[1024];
-        private const int MapWidth = 120, MapHeight = 100, DetailWidth = 480, DetailHeight = 400, PatchSize = 32;
+        private const int MapWidth = 120, MapHeight = 100, PatchSize = 32;
         private sealed class MapFrame
         {
             public object Map;
@@ -1798,6 +1800,11 @@ namespace TerrariaDSVanilla
                     viewX = Math.Max(0, Math.Min(20000, Int(obj["centerX"])));
                     viewY = Math.Max(0, Math.Min(20000, Int(obj["centerY"])));
                     viewStep = Math.Max(1, Math.Min(128, Int(obj["step"])));
+                    if (obj.ContainsKey("cols") && obj.ContainsKey("rows"))
+                    {
+                        viewCols = Math.Max(40, Math.Min(128, Int(obj["cols"])));
+                        viewRows = Math.Max(40, Math.Min(128, Int(obj["rows"])));
+                    }
                     viewActive = !obj.ContainsKey("active") || Bool(obj["active"]);
                     binaryPatches = obj.TryGetValue("binaryPatches", out object binary) && Bool(binary);
                     mapJob = null;
@@ -2041,17 +2048,17 @@ namespace TerrariaDSVanilla
                 if (now >= nextMapNpcs) { nextMapNpcs = now + 1000; SendMapNpcs(); }
                 if (mapPixel == null) mapPixel = MakeMapReader(map.GetType());
                 if (mapFrame != null && !ReferenceEquals(mapFrame.Map, map)) { mapFrame = null; mapJob = null; }
-                int overviewStep = Math.Max((worldWidth + MapWidth - 1) / MapWidth,
-                    (worldHeight + MapHeight - 1) / MapHeight);
+                int overviewStep = Math.Max((worldWidth + viewCols - 1) / viewCols,
+                    (worldHeight + viewRows - 1) / viewRows);
                 int step = viewMode == "overview" ? overviewStep : Math.Min(overviewStep, Math.Max(1, viewStep));
-                int spanX = viewMode == "overview" ? worldWidth : Math.Min(worldWidth, MapWidth * step);
-                int spanY = viewMode == "overview" ? worldHeight : Math.Min(worldHeight, MapHeight * step);
+                int spanX = viewMode == "overview" ? worldWidth : Math.Min(worldWidth, viewCols * step);
+                int spanY = viewMode == "overview" ? worldHeight : Math.Min(worldHeight, viewRows * step);
                 int cx = viewMode == "follow" ? px : viewX;
                 int cy = viewMode == "follow" ? py : viewY;
                 int left = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldWidth - spanX, cx - spanX / 2));
                 int top = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldHeight - spanY, cy - spanY / 2));
-                int detailStep = Math.Max(1, Math.Max((spanX + DetailWidth - 1) / DetailWidth,
-                    (spanY + DetailHeight - 1) / DetailHeight));
+                int detailStep = Math.Max(1, Math.Max((spanX + viewCols * 4 - 1) / viewCols * 4,
+                    (spanY + viewRows * 4 - 1) / viewRows * 4));
                 int detailW=(spanX+detailStep-1)/detailStep, detailH=(spanY+detailStep-1)/detailStep;
                 if (viewMode=="follow")
                 {
@@ -2068,8 +2075,8 @@ namespace TerrariaDSVanilla
                 { previousFrame=mapFrame; mapFrame = null; mapJob = null; }
                 if (mapFrame == null)
                 {
-                    var frame = new MapFrame { Map = map, Width = Math.Min(MapWidth, (spanX + step - 1) / step),
-                        Height = Math.Min(MapHeight, (spanY + step - 1) / step),
+                    var frame = new MapFrame { Map = map, Width = Math.Min(viewCols, (spanX + step - 1) / step),
+                        Height = Math.Min(viewRows, (spanY + step - 1) / step),
                         DetailW = (spanX + detailStep - 1) / detailStep, DetailH = (spanY + detailStep - 1) / detailStep,
                         Step = step, Left = left, Top = top, SpanX = spanX, SpanY = spanY,
                         WorldWidth = worldWidth, WorldHeight = worldHeight, Mode = viewMode,

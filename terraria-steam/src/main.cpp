@@ -31,6 +31,21 @@ class MapView : public QWidget {
     QImage map;
     QPointF marker;
     int originX=0, originY=0, step=1, worldW=0, worldH=0, playerX=0, playerY=0;
+    // Preview grid requested from the game, shaped like this widget so the map
+    // fills the box instead of being letterboxed. About 12000 cells either way.
+    int cols=120, rows=100;
+    bool updateGrid() {
+        if(width()<=0 || height()<=0) return false;
+        const double aspect=double(width())/height();
+        int c=qRound(std::sqrt(12000*aspect)), r=qRound(12000/double(qMax(1,c)));
+        if(c>128) { c=128; r=qRound(128/aspect); }
+        if(r>128) { r=128; c=qRound(128*aspect); }
+        c=qBound(40,c,128); r=qBound(40,r,128);
+        if(c==cols && r==rows) return false;
+        cols=c; rows=r;
+        return true;
+    }
+    int worldStepFor() const { return qMax((worldW+cols-1)/cols,(worldH+rows-1)/rows); }
     int sequence=0, desiredStep=2, spanX=0, spanY=0, generation=-1, patchCount=0;
     QSet<int> receivedPatches;
     bool active=false;
@@ -199,7 +214,7 @@ public:
     QJsonObject requestPayload() const {
         if(sequence==0) return {};
         return QJsonObject{{"kind","map_view"},{"mode",desiredMode},{"centerX",desiredCenter.x()},
-            {"centerY",desiredCenter.y()},{"step",desiredStep},{"seq",sequence},{"active",active},{"binaryPatches",true}};
+            {"centerY",desiredCenter.y()},{"step",desiredStep},{"seq",sequence},{"active",active},{"binaryPatches",true},{"cols",cols},{"rows",rows}};
     }
     void overview() { request("overview",QPoint(worldW/2,worldH/2),step); }
     void follow() { request("follow",QPoint(playerX,playerY),desiredMode=="overview"?2:desiredStep); }
@@ -207,7 +222,7 @@ public:
         if(worldW<=0 || map.isNull()) return;
         int previous=desiredMode=="overview"?step:desiredStep;
         int next=in?qMax(1,previous/2):qMin(128,previous*2);
-        int worldStep=qMax((worldW+119)/120,(worldH+99)/100);
+        int worldStep=worldStepFor();
         if(!in && next>=worldStep) { overview(); return; }
         QPoint center=desiredMode=="manual"?desiredCenter:QPoint(playerX,playerY);
         request(desiredMode=="follow"?"follow":"manual",center,next);
@@ -221,7 +236,7 @@ public:
         int incomingGeneration=obj.value("generation").toInt(-1);
         if(incomingGeneration>=0 && generation>incomingGeneration) return;
         int detailW=obj.value("detailWidth").toInt(w), detailH=obj.value("detailHeight").toInt(h);
-        if(detailW<=0 || detailH<=0 || detailW>480 || detailH>400) return;
+        if(detailW<=0 || detailH<=0 || detailW>512 || detailH>512) return;
         bool newFrame=map.isNull() || incomingGeneration!=generation || incomingGeneration<0;
         if(newFrame) {
             auto preview=QImage(reinterpret_cast<const uchar*>(raw.constData()),w,h,w*3,QImage::Format_RGB888).copy();
@@ -237,7 +252,7 @@ public:
         spanX=qMax(1,obj.value("spanX").toInt(w*step)); spanY=qMax(1,obj.value("spanY").toInt(h*step));
         playerX=obj.value("playerX").toInt(); playerY=obj.value("playerY").toInt();
         mode=obj.value("mode").toString("follow");
-        patchCount=qBound(0,obj.value("patchCount").toInt(),240);
+        patchCount=qBound(0,obj.value("patchCount").toInt(),256);
         if(sequence==0 || desiredMode=="overview") { desiredMode=mode; desiredStep=step; desiredCenter=visibleCenter(); }
         updateInfo();
         update();
@@ -270,6 +285,11 @@ public:
             data.sliced(signature.size()+headerFields));
     }
 protected:
+    void resizeEvent(QResizeEvent *) override {
+        // A new shape asks the game for a matching frame.
+        if(updateGrid() && worldW>0 && sequence>0)
+            request(desiredMode,desiredMode=="follow" ? QPoint(playerX,playerY) : desiredCenter,desiredStep);
+    }
     bool event(QEvent *event) override {
         if(event->type()!=QEvent::Gesture) return QWidget::event(event);
         auto *gestures=static_cast<QGestureEvent*>(event);
@@ -289,7 +309,7 @@ protected:
             resetTransform();
         } else if(pinch->state()==Qt::GestureFinished) {
             pinching=false;
-            const int worldStep=qMax((worldW+119)/120,(worldH+99)/100);
+            const int worldStep=worldStepFor();
             const int next=qBound(1,qRound(step/pinchScale),128);
             if(next>=worldStep) {
                 overview();
@@ -297,8 +317,8 @@ protected:
                 const QPointF anchor(originX+(pinchStart.x()-target.x())*spanX/target.width(),
                                      originY+(pinchStart.y()-target.y())*spanY/target.height());
                 const QPointF delta=pinchCenter-target.center();
-                const QPointF center=anchor-QPointF(delta.x()*qMin(worldW,120*next)/target.width(),
-                                                     delta.y()*qMin(worldH,100*next)/target.height());
+                const QPointF center=anchor-QPointF(delta.x()*qMin(worldW,cols*next)/target.width(),
+                                                     delta.y()*qMin(worldH,rows*next)/target.height());
                 request("manual",center.toPoint(),next);
             }
             visualSequence=sequence;
