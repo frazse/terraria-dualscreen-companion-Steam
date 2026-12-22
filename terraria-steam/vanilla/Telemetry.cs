@@ -100,6 +100,7 @@ namespace TerrariaDSVanilla
             Buffer.BlockCopy(session, 0, patchPacket, 4, session.Length);
             mapEnabled = Environment.GetEnvironmentVariable("TERRARIADS_MAP") != "0";
             profile = Environment.GetEnvironmentVariable("TERRARIADS_PROFILE") == "1";
+            hotbarRequested = Environment.GetEnvironmentVariable("TERRARIADS_HOTBAR") == "1";
             return true;
         }
 
@@ -109,6 +110,7 @@ namespace TerrariaDSVanilla
             main = type;
             lang = game.GetType("Terraria.Lang");
             mapHelper = game.GetType("Terraria.Map.MapHelper");
+            ConfigureHotbar(game);
             if (lang != null) buffName = lang.GetMethod("GetBuffName", Flags, null, new[] { typeof(int) }, null);
         }
 
@@ -437,6 +439,46 @@ namespace TerrariaDSVanilla
                 consumable = Bool(Read(item, "consumable")) });
         }
 
+        private static bool hotbarRequested;
+        private static FieldInfo hotbarState;
+        private static MethodInfo selectHotbar;
+
+        private static void ConfigureHotbar(Assembly game)
+        {
+            if (!hotbarRequested) return;
+            var playerType = game.GetType("Terraria.Player");
+            var state = playerType?.GetField("selectedItemState", Flags);
+            var select = state?.FieldType.GetMethod("Select", Flags, null, new[] { typeof(int) }, null);
+            if (state == null || state.IsStatic || state.IsInitOnly || select == null || select.IsStatic ||
+                state.FieldType.GetProperty("CanChangeSelectedItemImmediately", Flags) == null ||
+                state.FieldType.GetProperty("HasActiveOverride", Flags) == null) return;
+            hotbarState = state;
+            selectHotbar = select;
+        }
+
+        private static void SelectHotbar(object player, Dictionary<string, object> request)
+        {
+            if (selectHotbar == null || !request.TryGetValue("slot", out object value) ||
+                !(value is int || value is long)) return;
+            long slot = Convert.ToInt64(value);
+            int id = Int(request["requestId"]);
+            if (slot < 0 || slot > 9 || id <= 0) return;
+            var state = hotbarState.GetValue(player);
+            if (state == null) return;
+
+            bool allowed = !Bool(Read(player, "dead")) && !Bool(Read(state, "HasActiveOverride")) &&
+                Bool(Read(state, "CanChangeSelectedItemImmediately"));
+            if (allowed)
+            {
+                selectHotbar.Invoke(state, new object[] { (int)slot });
+                // Terraria's selection state is a struct. Reflection invokes on a
+                // boxed copy, so store the result back on the same live player.
+                if (hotbarState.FieldType.IsValueType) hotbarState.SetValue(player, state);
+            }
+            SendPacket(new { version = 1, kind = "hotbar_result", token, requestId = id,
+                selected = Int(Read(player, "selectedItem")), requested = (int)slot, allowed });
+        }
+
         // A request changes only the companion's map viewport, never the game or its camera.
         private static void ReadPanelRequests(object player, long now)
         {
@@ -457,6 +499,11 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "item_inspect")
                     {
                         SendItemDetails(player, obj);
+                        continue;
+                    }
+                    if (Str(kind) == "hotbar_select")
+                    {
+                        SelectHotbar(player, obj);
                         continue;
                     }
                     if (Str(kind) != "map_view" || !mapEnabled || mapUnsupported) continue;
@@ -834,7 +881,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;

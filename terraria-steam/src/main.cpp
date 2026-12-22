@@ -261,7 +261,8 @@ protected:
 class ItemGrid : public QWidget {
     bool equipment;
     int selected=-1, inspected=-1;
-    QPushButton *details;
+    QPushButton *details, *hold;
+    bool hotbarControl=false;
     QHash<int,QJsonObject> items;
     std::function<QImage(const QString&,int)> icon;
 
@@ -304,19 +305,27 @@ class ItemGrid : public QWidget {
             default:return QColor("#edf1f3");
         }
     }
+    void updateActions() {
+        details->setVisible(items.contains(inspected));
+        hold->setVisible(hotbarControl && !equipment && inspected>=0 && inspected<10);
+        hold->setEnabled(inspected!=selected);
+        const int right=width()-4;
+        const int detailsWidth=qMax(90,details->sizeHint().width());
+        const int holdWidth=qMax(90,hold->sizeHint().width());
+        details->setGeometry(right-detailsWidth,height()-34,detailsWidth,30);
+        const int holdRight=details->isHidden() ? right : details->x()-4;
+        hold->setGeometry(holdRight-holdWidth,height()-34,holdWidth,30);
+    }
 protected:
     void mouseReleaseEvent(QMouseEvent *e) override {
         const auto area=slotArea();
         if(e->button()!=Qt::LeftButton || !area.contains(e->position().toPoint())) return;
         const auto pos=e->position()-area.topLeft();
         inspected=slotAt(int(pos.y()*rows()/area.height()),int(pos.x()*columns()/area.width()));
-        details->setVisible(items.contains(inspected));
+        updateActions();
         update(); e->accept();
     }
-    void resizeEvent(QResizeEvent *) override {
-        const int buttonWidth=qMax(90,details->sizeHint().width());
-        details->setGeometry(width()-buttonWidth-4,height()-34,buttonWidth,30);
-    }
+    void resizeEvent(QResizeEvent *) override { updateActions(); }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         const QRect area=slotArea();
@@ -383,20 +392,31 @@ protected:
             if(item.value("stack").toInt()>1) detail+=QString(" ×%1").arg(item.value("stack").toInt());
             if(item.value("favorite").toBool()) detail+=" ★";
         }
-        const int available=details->isHidden() ? width()-12 : details->x()-12;
+        const int available=qMax(0,!hold->isHidden() ? hold->x()-12 :
+            !details->isHidden() ? details->x()-12 : width()-12);
         p.drawText(QRect(6,height()-34,available,30),Qt::AlignVCenter,
             fontMetrics().elidedText(detail,Qt::ElideRight,available));
     }
 public:
     std::function<void(const QString&,const QJsonObject&,const QString&)> onDetails;
+    std::function<void(int)> onHold;
     ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {
         details=new QPushButton("Details",this);
-        details->hide();
+        hold=new QPushButton("Hold item",this);
+        details->hide(); hold->hide();
+        connect(hold,&QPushButton::clicked,this,[this]{
+            if(hotbarControl && inspected>=0 && inspected<10 && onHold) onHold(inspected);
+        });
         connect(details,&QPushButton::clicked,this,[this]{
             const auto item=items.value(inspected);
             if(!item.isEmpty() && onDetails)
                 onDetails(equipment ? (inspected>=20 ? "dye" : "armor") : "inventory",item,label(inspected));
         });
+    }
+    void setHotbarControl(bool value) {
+        if(hotbarControl==value) return;
+        hotbarControl=value;
+        updateActions(); update();
     }
     void setItems(const QJsonArray &data, int activeSlot=-1, const QJsonArray &dyes={}) {
         QHash<int,QJsonObject> next;
@@ -412,10 +432,10 @@ public:
         }
         if(items==next && selected==activeSlot) return;
         items=std::move(next); selected=activeSlot;
-        details->setVisible(items.contains(inspected));
+        updateActions();
         update();
     }
-    void reset() { inspected=-1; details->hide(); setItems({}); update(); }
+    void reset() { inspected=-1; setItems({}); updateActions(); update(); }
 };
 
 class Panel : public QWidget {
@@ -506,6 +526,32 @@ class Panel : public QWidget {
         detailText->setPlainText(sections.join("\n\n"));
         detailText->verticalScrollBar()->setValue(0);
     }
+    int hotbarRequest=0;
+    bool awaitingHotbar=false;
+    QString hotbarFeedback;
+    QElapsedTimer hotbarFeedbackAge;
+    void selectHotbar(int slot) {
+        if(!gamePort || awaitingHotbar) return;
+        const int id=++hotbarRequest;
+        auto request=QJsonObject{{"version",1},{"kind","hotbar_select"},{"token",token},
+            {"requestId",id},{"slot",slot}};
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+        awaitingHotbar=true;
+        QTimer::singleShot(1000,this,[this,id]{
+            if(id!=hotbarRequest || !awaitingHotbar) return;
+            awaitingHotbar=false;
+            hotbarFeedback="Terraria did not confirm the selection";
+            hotbarFeedbackAge.restart();
+        });
+    }
+    void hotbarResult(const QJsonObject &obj) {
+        if(!awaitingHotbar || obj.value("requestId").toInt()!=hotbarRequest) return;
+        awaitingHotbar=false;
+        hotbarFeedback=obj.value("allowed").toBool() && obj.value("selected")==obj.value("requested")
+            ? QString("Holding hotbar slot %1").arg(obj.value("selected").toInt()+1)
+            : QString("Terraria kept the current hotbar slot");
+        hotbarFeedbackAge.restart();
+    }
     void refreshItems() {
         if(inventory->isVisible()) inventory->setItems(inventoryData,selected);
         if(gear->isVisible()) gear->setItems(gearData,-1,dyeData);
@@ -560,7 +606,11 @@ class Panel : public QWidget {
         age.restart();
         if(!mapRequestAge.isValid() || mapRequestAge.elapsed()>1000) sendMapRequest();
         header->setText(obj.value("player").toString() + "  •  " + obj.value("world").toString());
-        status->setText(obj.value("dead").toBool() ? "Respawning" : "Live · read-only");
+        const bool hotbarControl=obj.value("hotbarControl").toBool();
+        inventory->setHotbarControl(hotbarControl);
+        const bool showFeedback=hotbarFeedbackAge.isValid() && hotbarFeedbackAge.elapsed()<2000;
+        status->setText(obj.value("dead").toBool() ? "Respawning" : showFeedback ? hotbarFeedback :
+                        hotbarControl ? "Live · hotbar control" : "Live · read-only");
         if(hp->isVisible()) {
             stats->setText("Defense  " + QString::number(obj.value("defense").toInt()));
             setBar(hp, obj, "health", "maxHealth", "HP");
@@ -638,6 +688,7 @@ public:
             inspect(container,item,slot);
         };
         inventory->onDetails=inspectSlot; gear->onDetails=inspectSlot;
+        inventory->onHold=[this](int slot){selectHotbar(slot);};
         map->onRequest=[this]{sendMapRequest();};
         auto *mapPage=new QWidget;
         auto *mapLayout=new QVBoxLayout(mapPage);
@@ -689,12 +740,16 @@ public:
                 else if (connected && obj.value("kind").toString() == "map_pos") map->position(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="item_details")
                     showItemDetails(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="hotbar_result")
+                    hotbarResult(obj);
             }
         });
         connect(&watchdog, &QTimer::timeout, this, [this] {
             if (connected && age.elapsed() > 3500) {
                 connected = false; gamePort=0; mapRequestAge.invalidate();
                 if(detailsPage) detailsPage->hide();
+                awaitingHotbar=false; hotbarFeedbackAge.invalidate();
+                inventory->setHotbarControl(false);
                 status->setText("Waiting for single-player world...");
                 header->setText("Terraria Dual Screen");
                 stats->setText("Defense —"); refreshBuffs({});
