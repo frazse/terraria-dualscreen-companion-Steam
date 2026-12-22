@@ -33,12 +33,12 @@ if [[ "${TERRARIADS_LINUX:-0}" == 1 ]]; then
         fi
     done
     if [[ -z "$linux_probe" || ! -x "$linux_probe/run-client.sh" || ! -r "$linux_probe/libterrariads-mono-probe.so" ||
-          ! -r "$linux_probe/TerrariaDSLinuxProbe.dll" ]]; then
+          ! -r "$linux_probe/TerrariaDSLinuxProbe.dll" || ! -r "$linux_probe/Newtonsoft.Json.dll" ]]; then
         note "Linux Terraria client or probe files missing; starting game normally."
         exec "$@"
     fi
     set -- "${argv[@]}"
-    note "Using experimental Linux position probe"
+    note "Using experimental Linux telemetry bridge"
 elif [[ "${TERRARIADS_VANILLA:-0}" == 1 ]]; then
     argv=("$@")
     found=0

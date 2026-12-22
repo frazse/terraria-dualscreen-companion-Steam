@@ -78,6 +78,7 @@ jobs:
           name: Terraria-DS-Steam-linux-probe
           path: |
             build/TerrariaDSLinuxProbe.dll
+            build/Newtonsoft.Json.dll
             build/libterrariads-mono-probe.so
             build/launch.sh
             build/run-client.sh

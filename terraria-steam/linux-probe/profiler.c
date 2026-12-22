@@ -1,11 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
-#include <arpa/inet.h>
 #include <stdint.h>
-#include <sys/socket.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 /* The game exports the Mono profiler and embedding APIs from its bootstrap.
  * Resolve them there so no second copy of Mono is loaded. */
@@ -41,22 +38,6 @@ extern MonoObject *mono_runtime_invoke(MonoMethod *, void *, void **, MonoObject
 enum { INSTRUMENT_LEAVE = 1 << 3 };
 static MonoMethod *tick;
 static int attempted;
-static int64_t next_tick;
-
-int terrariads_send(const uint8_t *packet, int length, int port)
-{
-    static int udp = -1;
-    if (udp < 0) udp = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (udp < 0 || length <= 0 || port < 1024 || port > 65535) return -1;
-    struct sockaddr_in destination = {
-        .sin_family = AF_INET,
-        .sin_port = htons((uint16_t)port),
-        .sin_addr.s_addr = htonl(INADDR_LOOPBACK)
-    };
-    return (int)sendto(udp, packet, (size_t)length, 0,
-        (const struct sockaddr *)&destination, sizeof(destination));
-}
-
 static void log_message(const char *message)
 {
     const char *path = getenv("TERRARIADS_LINUX_LOG");
@@ -90,19 +71,14 @@ static void after_update(MonoProfiler *profiler, MonoMethod *method, MonoProfile
         MonoAssembly *assembly = path ? mono_domain_assembly_open(mono_domain_get(), path) : NULL;
         MonoClass *klass = assembly ? mono_class_from_name(mono_assembly_get_image(assembly), "TerrariaDSLinux", "Probe") : NULL;
         tick = klass ? mono_class_get_method_from_name(klass, "Tick", 0) : NULL;
-        log_message(tick ? "Managed position probe loaded" : "Managed position probe could not be loaded");
+        log_message(tick ? "Managed telemetry bridge loaded" : "Managed telemetry bridge could not be loaded");
     }
     if (!tick) return;
-    struct timespec time;
-    if (clock_gettime(CLOCK_MONOTONIC, &time)) return;
-    int64_t now = (int64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
-    if (now < next_tick) return;
-    next_tick = now + 250;
     MonoObject *exception = NULL;
     mono_runtime_invoke(tick, NULL, NULL, &exception);
     if (exception) {
         tick = NULL;
-        log_message("Managed position probe threw an exception and was disabled");
+        log_message("Managed telemetry bridge threw an exception and was disabled");
     }
 }
 

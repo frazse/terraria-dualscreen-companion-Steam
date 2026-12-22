@@ -72,14 +72,24 @@ Roadmap: measure map overhead with repeat vanilla and companion runs at matching
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 
-## Experimental Linux client probe
+## Experimental Linux Steam bridge
 
-The Steam Linux x86-64 Terraria depot runs through FEX on the Thor. It uses its own bundled Mono runtime. The optional Linux probe uses that runtime's profiler API to observe the game's update loop and report live tile coordinates and basic vitals to the existing ARM64 panel in single-player. It runs from the companion directory with the original Steam command. Inventory, equipment and map telemetry are pending Linux-port work.
+The Steam Linux x86-64 Terraria depot runs through FEX on the Thor and directly on x86-64 desktop Linux. The bridge observes the game’s update loop through bundled Mono and shares the Proton bridge’s single-player telemetry for inventory, equipment, buffs, item details, vitals and the explored map. The original game files stay in place. The initial position probe was verified in a live world on CachyOS. The full telemetry bridge still needs live desktop and Thor verification.
 
-Use the Linux Steam client with the FEX compatibility tool. Install `run-client.sh`, `libterrariads-mono-probe.so` and `TerrariaDSLinuxProbe.dll` from the `Terraria-DS-Steam-linux-probe` CI artifact into `~/Games/Terraria-DS-Steam/linux-probe/` and its `launch.sh` into `~/Games/Terraria-DS-Steam/`. Run `chmod +x ~/Games/Terraria-DS-Steam/{launch.sh,linux-probe/run-client.sh}`. Enable the second screen in Armada Control and use:
+Install `run-client.sh`, `libterrariads-mono-probe.so`, `TerrariaDSLinuxProbe.dll` and `Newtonsoft.Json.dll` from the `Terraria-DS-Steam-linux-probe` CI artifact into `~/Games/Terraria-DS-Steam/linux-probe/` and its `launch.sh` into `~/Games/Terraria-DS-Steam/`. Run `chmod +x ~/Games/Terraria-DS-Steam/{launch.sh,linux-probe/run-client.sh}`.
+
+On the Thor, select the Linux depot with the FEX compatibility tool and enable the second screen in Armada Control:
 
 ```text
 TERRARIADS_LINUX=1 /var/home/armada/Games/Terraria-DS-Steam/launch.sh /usr/libexec/armada/armada-game-launch %command%
 ```
 
-Enter a single-player world. The expected panel heading is **Linux probe · Position telemetry**. Check `~/.local/state/terrariads-steam/linux-probe.log` for the Mono initialization, update callback and first position packet. The earlier vanilla Linux run averaged 55.55 FPS via FEX in one 1280×720 Eco capture. The probe still needs Thor testing.
+On desktop, prefer the Linux depot and let the panel open as a regular window:
+
+```text
+TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 ~/Games/Terraria-DS-Steam/launch.sh %command%
+```
+
+Enter a single-player world. Check the Inventory, Equipment, and Map tabs and use `~/.local/state/terrariads-steam/linux-probe.log` to confirm startup and the first state and explored-map packets. The vanilla Linux client averaged 55.55 FPS in one 1280×720 Eco capture on the Thor. Benchmark the Linux bridge against that client path.
+
+The [upstream Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) is the feature reference for the Steam version. After verifying read-only telemetry, add hotbar selection and inventory interactions through the game’s own routines, then work toward crafting, chests, waypoints, and optional top-screen HUD hiding.
