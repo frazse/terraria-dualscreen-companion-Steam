@@ -32,7 +32,8 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [x] **Bestiary filters:** (verified on Thor) Enemies, Bosses, Critters, Town and Found each narrow the grid.
 - [x] **Bestiary entry:** (verified on Thor) tap a slime: kills, habitats, stats, description and drops match the game's bestiary page; drop chances show only when the game shows them.
 - [x] **Details text:** (verified on Thor) after a Recipes page, an item's Details text is plain, with no link underlining.
-- [ ] **Touch scrolling:** drag a list (People, Nearby, Shop, Recipes, Bestiary) with a finger; the row you started on is not selected and the list stays where you left it. A tap still selects, and tapping a flicking list only stops it.
+- [x] **Touch scrolling:** (verified on Thor) drag a list (People, Nearby, Shop, Recipes, Bestiary) with a finger; the row you started on is not selected and the list stays where you left it. A tap still selects, and tapping a flicking list only stops it.
+- [ ] **Map fills its box:** Follow and zoomed views fill the whole map box with no bars at the sides; panning, pinch zoom and waypoints still land where you touch. The full-world view keeps the world's shape.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)
