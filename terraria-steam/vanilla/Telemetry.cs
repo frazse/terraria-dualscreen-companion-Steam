@@ -570,6 +570,124 @@ namespace TerrariaDSVanilla
             equipControl = true;
             log("Equipment control enabled");
             ConfigureChests(game);
+            ConfigureCrafting(game);
+        }
+
+        private static Func<object, object, bool> recipeAvailable;
+        private static Func<object, int> recipeCount;
+        private static MethodInfo collectOwned, craftItem, adjTiles;
+        private static FieldInfo recipeCountField;
+        private static bool craftControl;
+        private const int MaxListedRecipes = 400;
+
+        // Crafting uses the game's own checks and CraftingRequests.CraftItem with quick craft,
+        // which hands the result to the inventory rather than the mouse cursor.
+        private static void ConfigureCrafting(Assembly game)
+        {
+            var recipeType = game.GetType("Terraria.Recipe");
+            var playerType = game.GetType("Terraria.Player");
+            var meets = recipeType?.GetMethod("PlayerMeetsEnvironmentConditions", Flags, null,
+                new[] { playerType, typeof(List<string>) }, null);
+            var count = recipeType?.GetMethod("HowManyTimesCanRecipeBeCrafted", Flags, null, new[] { recipeType }, null);
+            var collect = recipeType?.GetMethod("CollectItemsToCraftWithFrom", Flags, null, new[] { playerType }, null);
+            var number = recipeType?.GetField("numRecipes", Flags);
+            var craft = game.GetType("Terraria.GameContent.CraftingRequests")?.GetMethod("CraftItem", Flags, null,
+                new[] { recipeType, typeof(int), typeof(bool) }, null);
+            var adjacent = playerType?.GetMethod("AdjTiles", Flags, null, Type.EmptyTypes, null);
+            if (meets == null || meets.IsStatic || meets.ReturnType != typeof(bool) || count == null || !count.IsStatic ||
+                count.ReturnType != typeof(int) || collect == null || !collect.IsStatic || number == null || !number.IsStatic ||
+                number.FieldType != typeof(int) || craft == null || !craft.IsStatic || adjacent == null || adjacent.IsStatic ||
+                recipeType.GetField("createItem", Flags) == null || !(main.GetField("recipe", Flags)?.GetValue(null) is Array))
+            {
+                log("Crafting control unavailable: this Terraria build lacks the expected crafting routines");
+                return;
+            }
+            // Compiled once: a recipe list check runs a few thousand of these.
+            var r = Expression.Parameter(typeof(object), "recipe");
+            var pl = Expression.Parameter(typeof(object), "player");
+            recipeAvailable = Expression.Lambda<Func<object, object, bool>>(Expression.Call(Expression.Convert(r, recipeType), meets,
+                Expression.Convert(pl, playerType), Expression.Constant(null, typeof(List<string>))), r, pl).Compile();
+            recipeCount = Expression.Lambda<Func<object, int>>(Expression.Call(count, Expression.Convert(r, recipeType)), r).Compile();
+            collectOwned = collect; craftItem = craft; adjTiles = adjacent; recipeCountField = number;
+            craftControl = true;
+            log("Crafting control enabled");
+        }
+
+        // Refreshes nearby stations and owned materials as the open inventory would each frame.
+        private static void PrepareCrafting(object player)
+        {
+            adjTiles.Invoke(player, null);
+            collectOwned.Invoke(null, new[] { player });
+        }
+
+        private static void SendRecipes(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]);
+            if (!craftControl || id <= 0) return;
+            PrepareCrafting(player);
+            var recipes = Static("recipe") as Array;
+            var animations = Static("itemAnimations") as Array;
+            int total = Math.Min(recipes.Length, Int(recipeCountField.GetValue(null)));
+            var list = new List<object>();
+            bool truncated = false;
+            for (int i = 0; i < total; i++)
+            {
+                var recipe = recipes.GetValue(i);
+                var item = Read(recipe, "createItem");
+                int type = Int(Read(item, "type"));
+                if (type <= 0) break;
+                if (!recipeAvailable(recipe, player)) continue;
+                int times = recipeCount(recipe);
+                if (times <= 0) continue;
+                if (list.Count >= MaxListedRecipes) { truncated = true; break; }
+                list.Add(new { recipe = i, type, stack = Int(Read(item, "stack")), name = Str(Read(item, "Name")),
+                    rare = Int(Read(item, "rare")), times, frames = AnimationFrames(animations, type) });
+            }
+            // Long item names can push a full list past one datagram; trim until it fits.
+            while (true)
+            {
+                var payload = new { version = 1, kind = "recipes", token, requestId = id, recipes = list, truncated };
+                if (list.Count == 0 || System.Text.Encoding.UTF8.GetByteCount(Encode(payload)) <= 60000)
+                {
+                    SendPacket(payload);
+                    return;
+                }
+                list.RemoveRange(list.Count * 3 / 4, list.Count - list.Count * 3 / 4);
+                truncated = true;
+            }
+        }
+
+        private static void Craft(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), index = Int(request["recipe"]);
+            int amount = Math.Max(1, Math.Min(9999, Int(request["amount"])));
+            if (!craftControl || id <= 0) return;
+            string reason = InventoryBusy(player, Read(player, "inventory") as Array);
+            var recipes = Static("recipe") as Array;
+            object recipe = null;
+            if (reason == null && (index < 0 || index >= Math.Min(recipes.Length, Int(recipeCountField.GetValue(null)))))
+                reason = "slot";
+            if (reason == null)
+            {
+                recipe = recipes.GetValue(index);
+                if (Int(Read(Read(recipe, "createItem"), "type")) != Int(request["type"])) reason = "changed";
+            }
+            bool onCursor = false;
+            if (reason == null)
+            {
+                PrepareCrafting(player);
+                int times = recipeAvailable(recipe, player) ? recipeCount(recipe) : 0;
+                if (times <= 0) reason = "missing";
+                else
+                {
+                    craftItem.Invoke(null, new object[] { recipe, Math.Min(amount, times), true });
+                    // Quick craft leaves the result on the cursor only when the inventory has no room.
+                    onCursor = !IsAir(Static("mouseItem"));
+                }
+            }
+            if (reason == null) { nextItems = 0; }
+            SendPacket(new { version = 1, kind = "inventory_result", token, requestId = id, action = "craft",
+                ok = reason == null, merged = false, onCursor, reason = reason ?? "" });
         }
 
         private static MethodInfo currentContainer, tryPlacingInChest, lootAll, depositAll, quickStack, restock;
@@ -902,6 +1020,8 @@ namespace TerrariaDSVanilla
                         MoveInventoryItem(player, obj);
                         continue;
                     }
+                    if (Str(kind) == "craft_list") { SendRecipes(player, obj); continue; }
+                    if (Str(kind) == "craft") { Craft(player, obj); continue; }
                     if (Str(kind) == "chest_take") { TakeFromChest(player, obj); continue; }
                     if (Str(kind) == "chest_store") { StoreInChest(player, obj); continue; }
                     if (Str(kind) == "chest_action") { ChestAction(player, obj); continue; }
@@ -1295,7 +1415,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;

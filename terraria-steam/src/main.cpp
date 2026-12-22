@@ -292,6 +292,7 @@ class ItemGrid : public QWidget {
         if(slot==TrashSlot) return "Trash";
         return "Cursor item";
     }
+public:
     static QColor rarityColor(int rare) {
         switch(rare) {
             case -1:return QColor("#a6a6a6");
@@ -311,6 +312,7 @@ class ItemGrid : public QWidget {
             default:return QColor("#edf1f3");
         }
     }
+private:
     // The cursor slot (58) belongs to the game's mouse and is never a move endpoint.
     // Moving to or from the trash slot swaps, so nothing is destroyed.
     bool movable(int slot) const { return (slot>=0 && slot<58) || (slot==TrashSlot && trashControl); }
@@ -579,6 +581,67 @@ class Panel : public QWidget {
     QWidget *chestPage=nullptr;
     QLabel *chestTitle=nullptr;
     int openChest=-1, chestSize=0;
+    QWidget *craftPage=nullptr;
+    QListWidget *recipeList=nullptr;
+    QLabel *craftInfo=nullptr;
+    QPushButton *craftOne=nullptr, *craftTen=nullptr, *craftMax=nullptr;
+    QTimer craftRefresh;
+    int recipeRequest=0;
+    bool craftControl=false;
+    QJsonArray shownRecipes;
+    void requestRecipes() {
+        if(!gamePort || !craftControl || !craftPage->isVisible()) return;
+        auto request=QJsonObject{{"version",1},{"kind","craft_list"},{"token",token},{"requestId",++recipeRequest}};
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+    }
+    void updateCraftButtons() {
+        auto *item=recipeList->currentItem();
+        const int times=item ? item->data(Qt::UserRole+2).toInt() : 0;
+        craftOne->setEnabled(craftControl && times>=1);
+        craftTen->setEnabled(craftControl && times>=2);
+        craftMax->setEnabled(craftControl && times>=2);
+        craftMax->setText(times>=2 ? QString("Craft all (%1)").arg(times) : "Craft all");
+    }
+    void showRecipes(const QJsonObject &obj) {
+        if(obj.value("requestId").toInt()!=recipeRequest) return;
+        const auto recipes=obj.value("recipes").toArray();
+        craftInfo->setText(recipes.isEmpty() ? "Nothing can be crafted here with your materials"
+            : QString("%1 recipes available%2").arg(recipes.size()).arg(obj.value("truncated").toBool() ? " (list shortened)" : ""));
+        // Rebuilding an unchanged list would interrupt touch scrolling.
+        if(recipes==shownRecipes) return;
+        shownRecipes=recipes;
+        const int keep=recipeList->currentItem() ? recipeList->currentItem()->data(Qt::UserRole).toInt() : -1;
+        const int scroll=recipeList->verticalScrollBar()->value();
+        recipeList->clear();
+        for(const auto v:recipes) {
+            const auto r=v.toObject();
+            const int stack=r.value("stack").toInt(1), times=r.value("times").toInt();
+            QString text=r.value("name").toString();
+            if(stack>1) text+=QString(" ×%1").arg(stack);
+            text+=QString("  ·  can make %1").arg(times);
+            auto *row=new QListWidgetItem(text);
+            row->setData(Qt::UserRole,r.value("recipe").toInt());
+            row->setData(Qt::UserRole+1,r.value("type").toInt());
+            row->setData(Qt::UserRole+2,times);
+            row->setForeground(ItemGrid::rarityColor(r.value("rare").toInt()));
+            const QImage sprite=loadIcon("Item",r.value("type").toInt());
+            if(!sprite.isNull()) {
+                const int frames=qBound(1,r.value("frames").toInt(1),sprite.height());
+                row->setIcon(QIcon(QPixmap::fromImage(sprite.copy(0,0,sprite.width(),sprite.height()/frames))));
+            }
+            recipeList->addItem(row);
+            if(row->data(Qt::UserRole).toInt()==keep) recipeList->setCurrentItem(row);
+        }
+        recipeList->verticalScrollBar()->setValue(scroll);
+        updateCraftButtons();
+    }
+    void craft(int amount) {
+        auto *item=recipeList->currentItem();
+        if(!item) return;
+        const int times=item->data(Qt::UserRole+2).toInt();
+        sendInventoryRequest({{"kind","craft"},{"recipe",item->data(Qt::UserRole).toInt()},
+            {"type",item->data(Qt::UserRole+1).toInt()},{"amount",amount<0 ? times : qMin(amount,times)}});
+    }
     QString chestName;
     static QString containerName(int id, const QString &name) {
         switch(id) {
@@ -712,16 +775,19 @@ class Panel : public QWidget {
     void moveResult(const QJsonObject &obj) {
         if(!awaitingMove || obj.value("requestId").toInt()!=moveRequest) return;
         awaitingMove=false;
+        if(obj.value("action").toString()=="craft") requestRecipes();
         const QString reason=obj.value("reason").toString(), action=obj.value("action").toString();
         actionFeedback=obj.value("ok").toBool() ? (action=="equip" ? "Equipped" : action=="unequip" ? "Moved to inventory"
                 : action=="trash" ? "Moved to trash" : action=="take" ? "Moved to inventory"
                 : action=="store" ? "Stored in "+containerName(openChest,chestName)
                 : action=="loot" ? "Looted all" : action=="deposit" ? "Deposited all"
                 : action=="stack" ? "Quick stacked" : action=="restock" ? "Restocked"
+                : action=="craft" ? (obj.value("onCursor").toBool() ? "Crafted; no room, the item is on the cursor" : "Crafted")
                 : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
             : reason=="full" ? "No room in the inventory"
             : reason=="favorite" ? (action=="trash" ? "Favorited items cannot be trashed" : "Favorited items stay in place")
             : reason=="closed" ? "The container is closed"
+            : reason=="missing" ? "Missing materials or crafting station"
             : reason=="chestfull" ? "The container is full"
             : reason=="rules" && action=="equip" ? "Terraria could not equip that item"
             : reason=="busy" ? "Busy: finish using the item and empty the cursor"
@@ -842,6 +908,12 @@ class Panel : public QWidget {
         const bool chestControl=obj.value("chestControl").toBool();
         setOpenChest(chestControl ? obj.value("chestId").toInt(-1) : -1);
         chestGrid->setStoreControl(chestControl && openChest!=-1);
+        const bool canCraft=obj.value("craftControl").toBool();
+        if(canCraft!=craftControl) {
+            craftControl=canCraft;
+            tabs->setTabVisible(tabs->indexOf(craftPage),canCraft);
+            updateCraftButtons();
+        }
         if(openChest!=-1 && obj.contains("chest")) {
             chestData=obj.value("chest").toArray();
             chestSize=obj.value("chestSize").toInt();
@@ -967,6 +1039,31 @@ public:
         tabs->addTab(gear, "Equipment");
         tabs->addTab(mapPage, "Map");
         tabs->addTab(chestPage, "Chest");
+        craftPage=new QWidget;
+        auto *craftLayout=new QVBoxLayout(craftPage);
+        craftLayout->setContentsMargins(0,0,0,0); craftLayout->setSpacing(4);
+        craftInfo=new QLabel("Open to list craftable recipes");
+        craftInfo->setTextFormat(Qt::PlainText);
+        craftLayout->addWidget(craftInfo);
+        recipeList=new QListWidget;
+        recipeList->setIconSize(QSize(28,28));
+        recipeList->setUniformItemSizes(true);
+        recipeList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        QScroller::grabGesture(recipeList->viewport(),QScroller::TouchGesture);
+        craftLayout->addWidget(recipeList,1);
+        auto *craftButtons=new QHBoxLayout;
+        craftOne=new QPushButton("Craft 1"); craftTen=new QPushButton("Craft 10"); craftMax=new QPushButton("Craft all");
+        for(auto *button:{craftOne,craftTen,craftMax}) { button->setMinimumHeight(36); craftButtons->addWidget(button); }
+        craftLayout->addLayout(craftButtons);
+        connect(craftOne,&QPushButton::clicked,this,[this]{craft(1);});
+        connect(craftTen,&QPushButton::clicked,this,[this]{craft(10);});
+        connect(craftMax,&QPushButton::clicked,this,[this]{craft(-1);});
+        connect(recipeList,&QListWidget::currentItemChanged,this,[this]{updateCraftButtons();});
+        updateCraftButtons();
+        tabs->addTab(craftPage, "Craft");
+        tabs->setTabVisible(tabs->indexOf(craftPage),false);
+        // Recipes are listed only while the tab is open; the game is not scanned otherwise.
+        connect(&craftRefresh,&QTimer::timeout,this,[this]{requestRecipes();});
         tabs->setTabVisible(tabs->indexOf(chestPage),false);
         layout->addWidget(tabs, 1);
         connect(tabs,&QTabWidget::currentChanged,this,[this,mapPage](int index){
@@ -975,6 +1072,8 @@ public:
             hp->setVisible(!mapActive); mana->setVisible(!mapActive); stats->setVisible(!mapActive);
             buffStrip->setVisible(!mapActive); location->setVisible(!mapActive);
             refreshItems();
+            if(tabs->widget(index)==craftPage) { requestRecipes(); craftRefresh.start(2000); }
+            else craftRefresh.stop();
         });
         if (!socket.bind(QHostAddress::LocalHost, port, QUdpSocket::DontShareAddress))
             throw std::runtime_error(socket.errorString().toStdString());
@@ -996,6 +1095,8 @@ public:
                     showItemDetails(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="hotbar_result")
                     hotbarResult(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="recipes")
+                    showRecipes(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="inventory_result")
                     moveResult(obj);
             }
@@ -1008,6 +1109,8 @@ public:
                 inventory->setHotbarControl(false); inventory->setInventoryControl(false);
                 inventory->setEquipControl(false); gear->setEquipControl(false); inventory->setTrashControl(false);
                 setOpenChest(-1); chestGrid->setStoreControl(false);
+                craftControl=false; tabs->setTabVisible(tabs->indexOf(craftPage),false);
+                recipeList->clear(); shownRecipes={}; updateCraftButtons();
                 status->setText("Waiting for single-player world...");
                 header->setText("Terraria Dual Screen");
                 stats->setText("Defense —"); refreshBuffs({});

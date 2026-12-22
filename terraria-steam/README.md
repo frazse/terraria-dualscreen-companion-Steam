@@ -66,6 +66,10 @@ With the same option, the empty cell under the ammo column shows the game's tras
 
 With the same option, opening a chest, Piggy Bank, Safe, Defender's Forge or Void Vault in the game shows a **Chest** tab on the panel and switches to it. The tab hides again when the container closes. **Loot all**, **Deposit all**, **Quick stack** and **Restock** call the game's own container buttons. Tap a container item and **Take** to move it to the inventory, as the game's shift-click does. While a container is open, Inventory shows **Store** in place of **Trash**. It places the item the way the game's shift-click does, filling existing stacks first. Favorited items stay where they are. Very large containers are shown without scrolling, so slots become small. Chest transfers and container buttons were verified on the CachyOS Linux client.
 
+### Crafting
+
+With the same option, a **Craft** tab lists the recipes you can make now and how many times. It uses the game's own recipe checks for materials, nearby crafting stations, liquids and biomes. It includes the open container, and nearby chests when the game's craft-from-nearby-chests setting is on. Select a recipe and tap **Craft 1**, **Craft 10** or **Craft all**. The bridge calls the game's crafting routine in quick-craft mode, so results go straight to the inventory. If the inventory has no room, the remainder stays on the cursor and the status line says so. The list is scanned only while the Craft tab is open, refreshes every two seconds and shows at most 400 recipes. Ingredient lists and search are planned.
+
 ## Diagnostics
 
 ```bash
@@ -88,7 +92,7 @@ ctest --test-dir build --output-on-failure
 dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 ```
 
-Roadmap: measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Verify the new Details screen on Thor and expand coverage of game tooltip formatting and player-adjusted stats. Refine touchscreen layout and gestures after Thor testing. Verify optional inventory moves on Proton and Thor, then add crafting, chest management and map waypoints. Optional top-screen HUD hiding follows equivalent bottom-screen functionality.
+Roadmap: measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Verify the new Details screen on Thor and expand coverage of game tooltip formatting and player-adjusted stats. Refine touchscreen layout and gestures after Thor testing. Verify the inventory, equipment, trash, chest and crafting controls on Proton and Thor, then add recipe ingredients and search, and map waypoints. Optional top-screen HUD hiding follows equivalent bottom-screen functionality.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 
@@ -112,4 +116,4 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 ~/Games/Terraria-DS-S
 
 Enter a single-player world. Check the Inventory, Equipment, and Map tabs and use `~/.local/state/terrariads-steam/linux-probe.log` to confirm startup and the first state and explored-map packets. The vanilla Linux client averaged 55.55 FPS in one 1280×720 Eco capture on the Thor. Benchmark the Linux bridge against that client path.
 
-The [upstream Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) is the feature reference for the Steam version. Hotbar selection and inventory moves are the opt-in controls so far. Next are verification of all inventory controls on Thor, followed by crafting, chests, waypoints, and optional top-screen HUD hiding.
+The [upstream Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) is the feature reference for the Steam version. Hotbar selection plus inventory, equipment, trash, chest and crafting controls are opt-in. Next are live verification of crafting and of all inventory controls on Thor, followed by recipe ingredients, waypoints, and optional top-screen HUD hiding.
