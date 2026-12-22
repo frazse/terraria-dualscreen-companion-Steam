@@ -52,7 +52,7 @@ Add `TERRARIADS_HOTBAR=1` before the launch wrapper to enable hotbar selection i
 
 ## Optional touchscreen inventory moves
 
-Add `TERRARIADS_INVENTORY=1` before the launch wrapper to rearrange the inventory in a single-player world. It can be combined with `TERRARIADS_HOTBAR=1`. Tap an item in Inventory, tap **Move**, then tap the destination slot. Tap the item again or **Cancel** to abort. Two different items swap places. Two stacks of the same item combine up to the game's maximum stack, and any remainder stays in the original slot. The coin column accepts only coins and the ammo column only items the game's ammo-slot rule allows. The bridge refuses a move while an item is in use or the mouse cursor holds an item. It also refuses the move if either slot changed since the panel last updated. The cursor slot is never moved. The launcher log records whether inventory control was enabled. This option changes your character's inventory, so use a test character first.
+Add `TERRARIADS_INVENTORY=1` before the launch wrapper to rearrange the inventory in a single-player world. It can be combined with `TERRARIADS_HOTBAR=1`. Tap an item in Inventory, tap **Move**, then tap the destination slot. Tap the item again or **Cancel** to abort. Two different items swap places. Two stacks of the same item combine up to the game's maximum stack, and any remainder stays in the original slot. The coin column accepts only coins and the ammo column only items the game's ammo-slot rule allows. The bridge refuses a move while an item is in use or the mouse cursor holds an item. It also refuses the move if either slot changed since the panel last updated. The cursor slot is never moved. Moves were verified in a live single-player world on the CachyOS Linux client. Proton and Thor verification is pending. The launcher log records whether inventory control was enabled. Terraria 1.4.6.2 has no separate recipe refresh routine, so the log reports that none was found. This option changes your character's inventory, so use a test character first.
 
 ## Diagnostics
 
@@ -76,7 +76,7 @@ ctest --test-dir build --output-on-failure
 dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 ```
 
-Roadmap: measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Verify the new Details screen on Thor and expand coverage of game tooltip formatting and player-adjusted stats. Refine touchscreen layout and gestures after Thor testing. Verify optional inventory moves on the live clients, then add crafting, chest management and map waypoints. Optional top-screen HUD hiding follows equivalent bottom-screen functionality.
+Roadmap: measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Verify the new Details screen on Thor and expand coverage of game tooltip formatting and player-adjusted stats. Refine touchscreen layout and gestures after Thor testing. Verify optional inventory moves on Proton and Thor, then add crafting, chest management and map waypoints. Optional top-screen HUD hiding follows equivalent bottom-screen functionality.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 
