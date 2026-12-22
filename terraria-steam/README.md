@@ -54,6 +54,10 @@ Add `TERRARIADS_HOTBAR=1` before the launch wrapper to enable hotbar selection i
 
 Add `TERRARIADS_INVENTORY=1` before the launch wrapper to rearrange the inventory in a single-player world. It can be combined with `TERRARIADS_HOTBAR=1`. Tap an item in Inventory, tap **Move**, then tap the destination slot. Tap the item again or **Cancel** to abort. Two different items swap places. Two stacks of the same item combine up to the game's maximum stack, and any remainder stays in the original slot. The coin column accepts only coins and the ammo column only items the game's ammo-slot rule allows. The bridge refuses a move while an item is in use or the mouse cursor holds an item. It also refuses the move if either slot changed since the panel last updated. The cursor slot is never moved. Moves were verified in a live single-player world on the CachyOS Linux client. Proton and Thor verification is pending. The launcher log records whether inventory control was enabled. Terraria 1.4.6.2 has no separate recipe refresh routine, so the log reports that none was found. This option changes your character's inventory, so use a test character first.
 
+### Equip and unequip
+
+With the same option, Inventory shows **Equip** for items the game can equip: armour, accessories, dyes, hooks, mounts and pets. It calls the game's own right-click equip routine, which chooses the slot, swaps out the current piece and refuses duplicate accessories or locked accessory slots. Hooks, mounts and pets go to the game's misc equipment slots, which the panel does not show yet. In Equipment, tap an item and **Unequip** to return it to the inventory, as the game's shift-click does. A full inventory refuses the transfer. The launcher log records whether equipment control was enabled.
+
 ## Diagnostics
 
 ```bash

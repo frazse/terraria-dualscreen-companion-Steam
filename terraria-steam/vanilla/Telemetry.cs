@@ -164,7 +164,7 @@ namespace TerrariaDSVanilla
             {
                 public int Type, Stack, Rare;
                 public string Name;
-                public bool Favorite;
+                public bool Favorite, Equip;
 
                 public bool Matches(Slot other) => Type == other.Type && Stack == other.Stack &&
                     Rare == other.Rare && Name == other.Name && Favorite == other.Favorite;
@@ -174,7 +174,8 @@ namespace TerrariaDSVanilla
 
             public void Reset() { slots = new Slot[0]; }
 
-            public void Write(Dictionary<string, object> payload, string key, Array items, Array animations, bool full)
+            public void Write(Dictionary<string, object> payload, string key, Array items, Array animations, bool full,
+                Func<object, bool> equippable = null)
             {
                 int count = items?.Length ?? 0;
                 bool changed = slots.Length != count;
@@ -187,6 +188,8 @@ namespace TerrariaDSVanilla
                         Type = type, Stack = stack, Name = Str(Read(item, "Name")),
                         Rare = Int(Read(item, "rare")), Favorite = Bool(Read(item, "favorited"))
                     };
+                    if (slot.Type > 0 && equippable != null)
+                        slot.Equip = slot.Type == slots[i].Type ? slots[i].Equip : equippable(item);
                     if (!slot.Matches(slots[i])) changed = true;
                     slots[i] = slot;
                 }
@@ -196,7 +199,8 @@ namespace TerrariaDSVanilla
                 {
                     var item = slots[i];
                     if (item.Type > 0) result.Add(new { slot = i, type = item.Type, stack = item.Stack,
-                        name = item.Name, rare = item.Rare, favorite = item.Favorite, frames = AnimationFrames(animations, item.Type) });
+                        name = item.Name, rare = item.Rare, favorite = item.Favorite, equip = item.Equip,
+                        frames = AnimationFrames(animations, item.Type) });
                 }
                 payload[key] = result;
             }
@@ -525,6 +529,112 @@ namespace TerrariaDSVanilla
                 m.Name == "FindRecipes" && m.IsStatic && m.GetParameters().All(p => p.IsOptional));
             turnToAir = air; fitsAmmoSlot = ammo; isACoin = coin; setStack = setter;
             log("Inventory control enabled" + (findRecipes == null ? " (no recipe refresh routine found)" : ""));
+            ConfigureEquipment(game, itemType);
+        }
+
+        private static MethodInfo swapEquip, canSwapEquip, getItem, itemSpace;
+        private static PropertyInfo canTakeItem;
+        private static object quickTransfer;
+        private static bool equipControl;
+
+        // Equip and unequip through the game's own right-click and shift-click routines.
+        private static void ConfigureEquipment(Assembly game, Type itemType)
+        {
+            var slotType = game.GetType("Terraria.UI.ItemSlot");
+            var playerType = game.GetType("Terraria.Player");
+            var settingsType = game.GetType("Terraria.GetItemSettings");
+            var swap = slotType?.GetMethod("SwapEquip", Flags, null,
+                new[] { itemType.MakeArrayType(), typeof(int), typeof(int) }, null);
+            var can = slotType?.GetMethod("CanSwapEquip", Flags, null, new[] { itemType }, null);
+            var settings = settingsType?.GetField("QuickTransferFromSlot", Flags);
+            var get = settingsType == null ? null : playerType?.GetMethod("GetItem", Flags, null, new[] { itemType, settingsType }, null);
+            var space = playerType?.GetMethod("ItemSpace", Flags, null, new[] { itemType }, null);
+            var take = space?.ReturnType.GetProperty("CanTakeItemToPersonalInventory", Flags);
+            if (swap == null || !swap.IsStatic || can == null || !can.IsStatic || can.ReturnType != typeof(bool) ||
+                settings == null || !settings.IsStatic || get == null || get.IsStatic || get.ReturnType != itemType ||
+                space == null || space.IsStatic || take == null || take.PropertyType != typeof(bool))
+            {
+                log("Equipment control unavailable: this Terraria build lacks the expected equip routines");
+                return;
+            }
+            swapEquip = swap; canSwapEquip = can; getItem = get; itemSpace = space; canTakeItem = take;
+            quickTransfer = settings.GetValue(null);
+            equipControl = true;
+            log("Equipment control enabled");
+        }
+
+        private static bool Equippable(object item)
+        {
+            try { return Bool(canSwapEquip.Invoke(null, new[] { item })); }
+            catch (TargetInvocationException) { return false; }
+        }
+
+        private static string InventoryBusy(object player, Array inventory)
+        {
+            if (inventory == null || inventory.Length <= CursorSlot) return "slot";
+            if (Bool(Read(player, "dead")) || Int(Read(player, "itemAnimation")) > 0 ||
+                Int(Read(player, "itemTime")) > 0 || !IsAir(Static("mouseItem")) || !IsAir(inventory.GetValue(CursorSlot)))
+                return "busy";
+            return null;
+        }
+
+        private static void InventoryResult(int id, string action, string reason, bool merged = false)
+        {
+            if (reason == null) { nextItems = 0; RefreshRecipes(); }
+            SendPacket(new { version = 1, kind = "inventory_result", token, requestId = id, action,
+                ok = reason == null, merged, reason = reason ?? "" });
+        }
+
+        private static void RefreshRecipes()
+        {
+            if (findRecipes == null) return;
+            try { findRecipes.Invoke(null, DefaultArguments(findRecipes)); }
+            catch (TargetInvocationException ex) { log("Recipe refresh failed: " + ex.InnerException); findRecipes = null; }
+        }
+
+        private static void EquipInventoryItem(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), slot = Int(request["slot"]);
+            if (!equipControl || id <= 0) return;
+            var inventory = Read(player, "inventory") as Array;
+            string reason = InventoryBusy(player, inventory);
+            if (reason == null && (slot < 0 || slot >= CursorSlot)) reason = "slot";
+            if (reason == null)
+            {
+                var item = inventory.GetValue(slot);
+                if (IsAir(item) || Int(Read(item, "type")) != Int(request["type"])) reason = "changed";
+                else if (!Equippable(item)) reason = "rules";
+                else
+                {
+                    swapEquip.Invoke(null, new object[] { inventory, 0, slot });
+                    // SwapEquip reports success only internally; a successful swap replaces the slot's item.
+                    if (ReferenceEquals(item, inventory.GetValue(slot))) reason = "rules";
+                }
+            }
+            InventoryResult(id, "equip", reason);
+        }
+
+        private static void UnequipItem(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), slot = Int(request["slot"]);
+            string container = Str(request["container"]);
+            if (!equipControl || id <= 0 || (container != "armor" && container != "dye")) return;
+            string reason = InventoryBusy(player, Read(player, "inventory") as Array);
+            var slots = Read(player, container) as Array;
+            if (reason == null && (slots == null || slot < 0 || slot >= slots.Length)) reason = "slot";
+            if (reason == null)
+            {
+                var item = slots.GetValue(slot);
+                if (IsAir(item) || Int(Read(item, "type")) != Int(request["type"])) reason = "changed";
+                else if (!Bool(canTakeItem.GetValue(itemSpace.Invoke(player, new[] { item }), null))) reason = "full";
+                else
+                {
+                    var rest = getItem.Invoke(player, new[] { item, quickTransfer });
+                    slots.SetValue(rest, slot);
+                    if (!IsAir(rest)) reason = "full";
+                }
+            }
+            InventoryResult(id, "unequip", reason);
         }
 
         private static bool IsAir(object item) =>
@@ -545,11 +655,8 @@ namespace TerrariaDSVanilla
             int from = Int(request["from"]), to = Int(request["to"]);
             string reason = null;
             var inventory = Read(player, "inventory") as Array;
-            if (inventory == null || inventory.Length <= CursorSlot || from == to ||
-                from < 0 || from >= CursorSlot || to < 0 || to >= CursorSlot) reason = "slot";
-            else if (Bool(Read(player, "dead")) || Int(Read(player, "itemAnimation")) > 0 ||
-                Int(Read(player, "itemTime")) > 0 || !IsAir(Static("mouseItem")) || !IsAir(inventory.GetValue(CursorSlot)))
-                reason = "busy";
+            if (from == to || from < 0 || from >= CursorSlot || to < 0 || to >= CursorSlot) reason = "slot";
+            else reason = InventoryBusy(player, inventory);
             object source = null, target = null;
             if (reason == null)
             {
@@ -581,15 +688,8 @@ namespace TerrariaDSVanilla
                     inventory.SetValue(target, from);
                     inventory.SetValue(source, to);
                 }
-                if (findRecipes != null)
-                {
-                    try { findRecipes.Invoke(null, DefaultArguments(findRecipes)); }
-                    catch (TargetInvocationException ex) { log("Recipe refresh failed: " + ex.InnerException); findRecipes = null; }
-                }
-                nextItems = 0;
             }
-            SendPacket(new { version = 1, kind = "inventory_result", token, requestId = id,
-                ok = reason == null, merged, reason = reason ?? "" });
+            InventoryResult(id, "move", reason, merged);
         }
 
         // A request changes only the companion's map viewport, never the game or its camera.
@@ -622,6 +722,16 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "inventory_move")
                     {
                         MoveInventoryItem(player, obj);
+                        continue;
+                    }
+                    if (Str(kind) == "inventory_equip")
+                    {
+                        EquipInventoryItem(player, obj);
+                        continue;
+                    }
+                    if (Str(kind) == "equipment_unequip")
+                    {
+                        UnequipItem(player, obj);
                         continue;
                     }
                     if (Str(kind) != "map_view" || !mapEnabled || mapUnsupported) continue;
@@ -999,7 +1109,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;
@@ -1021,7 +1131,8 @@ namespace TerrariaDSVanilla
                     nextItems = now + 750;
                     bool full = now >= nextFullItems;
                     var animations = Static("itemAnimations") as Array;
-                    Inventory.Write(payload, "inventory", Read(player,"inventory") as Array, animations, full);
+                    Inventory.Write(payload, "inventory", Read(player,"inventory") as Array, animations, full,
+                        equipControl ? Equippable : (Func<object, bool>)null);
                     Equipment.Write(payload, "equipment", Read(player,"armor") as Array, animations, full);
                     Dyes.Write(payload, "dyes", Read(player,"dye") as Array, animations, full);
                     if (full) nextFullItems = now + 3000;

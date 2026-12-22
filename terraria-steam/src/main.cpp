@@ -261,8 +261,8 @@ protected:
 class ItemGrid : public QWidget {
     bool equipment;
     int selected=-1, inspected=-1, moveFrom=-1, moveType=0;
-    QPushButton *details, *hold, *move;
-    bool hotbarControl=false, inventoryControl=false;
+    QPushButton *details, *hold, *move, *equip;
+    bool hotbarControl=false, inventoryControl=false, equipControl=false;
     QHash<int,QJsonObject> items;
     std::function<QImage(const QString&,int)> icon;
 
@@ -315,8 +315,11 @@ class ItemGrid : public QWidget {
         hold->setEnabled(inspected!=selected);
         move->setText(moving ? "Cancel" : "Move");
         move->setVisible(inventoryControl && !equipment && (moving || (movable(inspected) && items.contains(inspected))));
+        // The bridge marks inventory items the game's right-click would equip.
+        equip->setVisible(!moving && equipControl && items.contains(inspected) &&
+            (equipment || (movable(inspected) && items.value(inspected).value("equip").toBool())));
         int right=width()-4;
-        for(auto *button:{details,hold,move}) {
+        for(auto *button:{details,hold,move,equip}) {
             if(button->isHidden()) continue;
             const int w=qMax(90,button->sizeHint().width());
             button->setGeometry(right-w,height()-34,w,30);
@@ -410,7 +413,7 @@ protected:
             if(item.value("favorite").toBool()) detail+=" ★";
         }
         int available=width()-12;
-        for(auto *button:{details,hold,move}) if(!button->isHidden()) available=qMin(available,button->x()-12);
+        for(auto *button:{details,hold,move,equip}) if(!button->isHidden()) available=qMin(available,button->x()-12);
         available=qMax(0,available);
         p.drawText(QRect(6,height()-34,available,30),Qt::AlignVCenter,
             fontMetrics().elidedText(detail,Qt::ElideRight,available));
@@ -419,11 +422,19 @@ public:
     std::function<void(const QString&,const QJsonObject&,const QString&)> onDetails;
     std::function<void(int)> onHold;
     std::function<void(int,int,int,int)> onMove;
+    std::function<void(const QString&,int,int)> onEquip;
     ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {
         details=new QPushButton("Details",this);
         hold=new QPushButton("Hold item",this);
         move=new QPushButton("Move",this);
-        details->hide(); hold->hide(); move->hide();
+        equip=new QPushButton(equipment ? "Unequip" : "Equip",this);
+        details->hide(); hold->hide(); move->hide(); equip->hide();
+        connect(equip,&QPushButton::clicked,this,[this]{
+            const auto item=items.value(inspected);
+            if(!equipControl || item.isEmpty() || !onEquip) return;
+            const QString container=!equipment ? "inventory" : inspected>=20 ? "dye" : "armor";
+            onEquip(container,equipment && inspected>=20 ? inspected-20 : inspected,item.value("type").toInt());
+        });
         connect(move,&QPushButton::clicked,this,[this]{
             if(moveFrom>=0) cancelMove();
             else if(inventoryControl && movable(inspected) && items.contains(inspected)) {
@@ -444,6 +455,11 @@ public:
     void setHotbarControl(bool value) {
         if(hotbarControl==value) return;
         hotbarControl=value;
+        updateActions(); update();
+    }
+    void setEquipControl(bool value) {
+        if(equipControl==value) return;
+        equipControl=value;
         updateActions(); update();
     }
     void setInventoryControl(bool value) {
@@ -580,11 +596,30 @@ class Panel : public QWidget {
             actionFeedbackAge.restart();
         });
     }
+    void equipItem(const QString &container, int slot, int type) {
+        if(!gamePort || awaitingMove) return;
+        const int id=++moveRequest;
+        const bool unequip=container!="inventory";
+        auto request=QJsonObject{{"version",1},{"kind",unequip ? "equipment_unequip" : "inventory_equip"},
+            {"token",token},{"requestId",id},{"slot",slot},{"type",type}};
+        if(unequip) request.insert("container",container);
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+        awaitingMove=true;
+        QTimer::singleShot(1000,this,[this,id]{
+            if(id!=moveRequest || !awaitingMove) return;
+            awaitingMove=false;
+            actionFeedback="Terraria did not confirm the change";
+            actionFeedbackAge.restart();
+        });
+    }
     void moveResult(const QJsonObject &obj) {
         if(!awaitingMove || obj.value("requestId").toInt()!=moveRequest) return;
         awaitingMove=false;
-        const QString reason=obj.value("reason").toString();
-        actionFeedback=obj.value("ok").toBool() ? (obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
+        const QString reason=obj.value("reason").toString(), action=obj.value("action").toString();
+        actionFeedback=obj.value("ok").toBool() ? (action=="equip" ? "Equipped" : action=="unequip" ? "Moved to inventory"
+                : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
+            : reason=="full" ? "No room in the inventory"
+            : reason=="rules" && action=="equip" ? "Terraria could not equip that item"
             : reason=="busy" ? "Busy: finish using the item and empty the cursor"
             : reason=="changed" ? "Inventory changed; try again"
             : reason=="rules" ? "That slot does not accept this item"
@@ -671,6 +706,8 @@ class Panel : public QWidget {
         const bool inventoryControl=obj.value("inventoryControl").toBool();
         inventory->setHotbarControl(hotbarControl);
         inventory->setInventoryControl(inventoryControl);
+        const bool equipControl=obj.value("equipControl").toBool();
+        inventory->setEquipControl(equipControl); gear->setEquipControl(equipControl);
         const bool showFeedback=actionFeedbackAge.isValid() && actionFeedbackAge.elapsed()<2000;
         QStringList controls;
         if(hotbarControl) controls<<"hotbar";
@@ -756,6 +793,8 @@ public:
         inventory->onDetails=inspectSlot; gear->onDetails=inspectSlot;
         inventory->onHold=[this](int slot){selectHotbar(slot);};
         inventory->onMove=[this](int from,int to,int fromType,int toType){moveItem(from,to,fromType,toType);};
+        const auto equipSlot=[this](const QString &container,int slot,int type){equipItem(container,slot,type);};
+        inventory->onEquip=equipSlot; gear->onEquip=equipSlot;
         map->onRequest=[this]{sendMapRequest();};
         auto *mapPage=new QWidget;
         auto *mapLayout=new QVBoxLayout(mapPage);
@@ -819,6 +858,7 @@ public:
                 if(detailsPage) detailsPage->hide();
                 awaitingHotbar=false; awaitingMove=false; actionFeedbackAge.invalidate();
                 inventory->setHotbarControl(false); inventory->setInventoryControl(false);
+                inventory->setEquipControl(false); gear->setEquipControl(false);
                 status->setText("Waiting for single-player world...");
                 header->setText("Terraria Dual Screen");
                 stats->setText("Defense —"); refreshBuffs({});
