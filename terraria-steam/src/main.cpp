@@ -1639,7 +1639,7 @@ class Panel : public QWidget {
         socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
     }
     void requestPeople() {
-        if(townControl && peoplePage->isVisible()) sendTownRequest({{"kind","people_list"}},peopleRequest);
+        if(townControl && peopleView->isVisible()) sendTownRequest({{"kind","people_list"}},peopleRequest);
     }
     void showPeople(const QJsonObject &obj) {
         if(obj.value("requestId").toInt()!=peopleRequest) return;
@@ -1703,10 +1703,15 @@ class Panel : public QWidget {
     void updateTown(const QJsonObject &obj) {
         if(obj.contains("tileX")) playerTile=QPoint(obj.value("tileX").toInt(),obj.value("tileY").toInt());
         const bool control=obj.value("townControl").toBool();
-        if(control!=townControl) {
-            townControl=control;
-            tabs->setTabVisible(tabs->indexOf(peoplePage),control);
+        const bool bestiary=obj.value("bestiaryControl").toBool();
+        if(control!=townControl || bestiary!=bestiaryControl) {
+            townControl=control; bestiaryControl=bestiary;
+            tabs->setTabVisible(tabs->indexOf(peoplePage),control || bestiary);
             if(!control) shownPeople={};
+            bestiaryToggle->setVisible(bestiary && control);
+            // Without town control the tab holds only the bestiary.
+            if(bestiary && !control && !bestiaryToggle->isChecked()) bestiaryToggle->setChecked(true);
+            if(!bestiary && bestiaryToggle->isChecked()) bestiaryToggle->setChecked(false);
             updatePeopleButtons();
         }
         const auto nearby=obj.value("nearby").toArray();
@@ -1801,7 +1806,9 @@ class Panel : public QWidget {
         buyOne->setEnabled(shopList->currentItem()!=nullptr);
     }
     void resetTown() {
-        townControl=false; talkingTo=-1; shopIndex=0; updateStoreMode();
+        townControl=false; bestiaryControl=false; talkingTo=-1; shopIndex=0; updateStoreMode();
+        bestiaryToggle->setChecked(false); bestiaryToggle->hide();
+        portraitQueue.clear(); portraitLoader.stop(); bestiaryGrid->clear(); bestiaryRows={}; pendingBestiary={};
         tabs->setTabVisible(tabs->indexOf(peoplePage),false); tabs->setTabVisible(tabs->indexOf(nearbyPage),false);
         peopleList->clear(); nearbyList->clear(); shopList->clear();
         shownPeople={}; shownNearby={}; shownTalkButtons={}; shownShop={};
@@ -1973,10 +1980,194 @@ class Panel : public QWidget {
         connect(&chatRefresh,&QTimer::timeout,this,[this]{requestChat();});
         return chatPage;
     }
+    // Bestiary: the game's entries with portraits, silhouettes for creatures not met yet, and details.
+    QWidget *bestiaryView=nullptr, *peopleView=nullptr;
+    QPushButton *bestiaryToggle=nullptr;
+    QListWidget *bestiaryGrid=nullptr;
+    QLabel *bestiaryInfo=nullptr;
+    QButtonGroup *bestiaryFilters=nullptr;
+    QTimer portraitLoader;
+    int bestiaryRequest=0, bestiaryPage=0;
+    bool bestiaryControl=false;
+    QJsonArray bestiaryRows, pendingBestiary;
+    QHash<int,QPixmap> portraits, silhouettes;
+    QList<QListWidgetItem*> portraitQueue;
+    void requestBestiary(int page=0) {
+        if(!bestiaryControl) return;
+        if(page==0) pendingBestiary={};
+        bestiaryPage=page;
+        sendTownRequest({{"kind","bestiary_list"},{"page",page}},bestiaryRequest);
+    }
+    void showBestiary(const QJsonObject &obj) {
+        if(obj.value("requestId").toInt()!=bestiaryRequest || obj.value("page").toInt()!=bestiaryPage) return;
+        for(const auto row:obj.value("entries").toArray()) pendingBestiary.append(row);
+        // Large lists arrive in pages that each fit one datagram.
+        if(obj.value("more").toBool()) { requestBestiary(bestiaryPage+1); return; }
+        bestiaryInfo->setText(QString("Found %1 of %2").arg(obj.value("known").toInt()).arg(obj.value("total").toInt()));
+        if(pendingBestiary==bestiaryRows) return;
+        bestiaryRows=pendingBestiary;
+        filterBestiary();
+    }
+    // The first animation frame of the NPC's sheet, as the bestiary portrait shows it.
+    QPixmap portrait(int type, int frames, bool known) {
+        auto &cache=known ? portraits : silhouettes;
+        if(cache.contains(type)) return cache.value(type);
+        QImage sheet=readTerrariaTexture(QDir(images).filePath(QString("NPC_%1.xnb").arg(type)));
+        QPixmap result;
+        if(!sheet.isNull()) {
+            const int h=qMax(1,sheet.height()/qMax(1,frames));
+            QImage frame=sheet.copy(0,0,sheet.width(),h).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            if(!known) {
+                QPainter p(&frame);
+                p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+                p.fillRect(frame.rect(),QColor("#0d1115"));
+            }
+            result=QPixmap::fromImage(frame.scaled(44,44,Qt::KeepAspectRatio,frame.width()>44||frame.height()>44 ? Qt::SmoothTransformation : Qt::FastTransformation));
+        }
+        cache.insert(type,result);
+        return result;
+    }
+    void filterBestiary() {
+        const QString filter=bestiaryFilters->checkedButton() ? bestiaryFilters->checkedButton()->property("filter").toString() : "all";
+        const int keep=bestiaryGrid->currentItem() ? bestiaryGrid->currentItem()->data(Qt::UserRole).toInt() : 0;
+        const QSignalBlocker quiet(bestiaryGrid);
+        portraitQueue.clear();
+        bestiaryGrid->clear();
+        for(const auto value:bestiaryRows) {
+            const auto row=value.toArray();
+            const int netId=row.at(0).toInt(), unlock=row.at(3).toInt();
+            const QString category=row.at(5).toString(), name=row.at(6).toString();
+            if(filter=="found" ? unlock==0 : filter!="all" && filter!=category) continue;
+            auto *item=new QListWidgetItem(unlock ? name : "???");
+            item->setSizeHint(QSize(80,86));
+            item->setTextAlignment(Qt::AlignHCenter|Qt::AlignTop);
+            item->setData(Qt::UserRole,netId);
+            item->setData(Qt::UserRole+1,row);
+            item->setToolTip(unlock ? QString("%1 · %2 killed").arg(name).arg(row.at(4).toInt()) : "Not found yet");
+            if(!unlock) item->setForeground(QColor("#5d6d74"));
+            bestiaryGrid->addItem(item);
+            portraitQueue<<item;
+            if(netId==keep) bestiaryGrid->setCurrentItem(item);
+        }
+        portraitLoader.start(15);
+    }
+    void loadPortraits() {
+        // A few sheets per tick keeps the panel responsive while portraits decode.
+        for(int n=0; n<12 && !portraitQueue.isEmpty(); ++n) {
+            auto *item=portraitQueue.takeFirst();
+            const auto row=item->data(Qt::UserRole+1).toJsonArray();
+            const QPixmap image=portrait(row.at(1).toInt(),row.at(2).toInt(),row.at(3).toInt()>0);
+            if(!image.isNull()) item->setIcon(image);
+        }
+        if(portraitQueue.isEmpty()) portraitLoader.stop();
+    }
+    void inspectBestiary(QListWidgetItem *item) {
+        if(!item || !gamePort) return;
+        const auto row=item->data(Qt::UserRole+1).toJsonArray();
+        const int id=openDetails(row.at(3).toInt() ? row.at(6).toString() : "Unknown creature","Loading bestiary entry…");
+        auto request=QJsonObject{{"version",1},{"kind","bestiary_entry"},{"token",token},{"requestId",id},{"netId",row.at(0).toInt()}};
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+    }
+    void showBestiaryEntry(const QJsonObject &obj) {
+        if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
+        detailText->setProperty("waiting",false);
+        const int unlock=obj.value("unlock").toInt();
+        if(unlock==0) { detailText->setPlainText("Not found yet. Meet or defeat this creature to learn about it."); return; }
+        const auto esc=[](const QString &t){return t.toHtmlEscaped();};
+        const QString category=obj.value("category").toString();
+        QString html="<h3>"+esc(obj.value("name").toString())+"</h3><p>"+
+            (category=="town" ? "Town NPC" : category=="critter" ? "Critter" : category=="boss" ? "Boss" : "Enemy")+
+            (obj.value("rare").toBool() ? " · rare" : "")+QString(" · %1 killed</p>").arg(obj.value("kills").toInt());
+        QStringList habitats;
+        for(const auto h:obj.value("habitats").toArray()) habitats<<esc(h.toString());
+        if(!habitats.isEmpty()) html+="<p><b>Found in:</b> "+habitats.join(", ")+"</p>";
+        const auto stats=obj.value("stats").toObject();
+        if(!stats.isEmpty())
+            html+=QString("<p><b>Life</b> %1 · <b>Damage</b> %2 · <b>Defense</b> %3 · <b>Knockback taken</b> %4%</p>")
+                .arg(stats.value("life").toInt()).arg(stats.value("damage").toInt()).arg(stats.value("defense").toInt())
+                .arg(qRound(stats.value("knockback").toDouble()*100))
+                +(stats.value("coins").toVariant().toLongLong()>0 ? "<p><b>Coins</b> "+coinText(stats.value("coins").toVariant().toLongLong())+"</p>" : "");
+        else if(unlock<2) html+="<p style=\"color:#a7bac1\">Defeat more of these to see their stats, description and drops.</p>";
+        const QString flavor=plainChat(obj.value("flavor").toString());
+        if(!flavor.isEmpty()) html+="<p><i>"+esc(flavor)+"</i></p>";
+        const auto drops=obj.value("drops").toArray();
+        if(!drops.isEmpty()) {
+            html+="<p><b>Drops</b></p>";
+            auto *doc=detailText->document();
+            for(const auto value:drops) {
+                const auto d=value.toObject();
+                const int type=d.value("type").toInt();
+                QString icon;
+                const QImage sprite=loadIcon("Item",type);
+                if(!sprite.isNull()) {
+                    const QUrl url(QString("icon:%1").arg(type));
+                    doc->addResource(QTextDocument::ImageResource,url,sprite.scaled(24,24,Qt::KeepAspectRatio,Qt::FastTransformation));
+                    icon=QString("<img src=\"%1\" style=\"vertical-align:middle\"> ").arg(url.toString());
+                }
+                QString line=esc(d.value("name").toString());
+                if(d.value("caught").toBool()) line+=" (catch with a bug net)";
+                else {
+                    const int lo=d.value("min").toInt(), hi=d.value("max").toInt();
+                    if(lo!=hi) line+=QString(" (%1–%2)").arg(lo).arg(hi); else if(lo>1) line+=QString(" (%1)").arg(lo);
+                    const double rate=d.value("rate").toDouble();
+                    line+=rate<0 ? " · ???" : rate>=1 ? " · 100%" : QString(" · %1%").arg(rate*100,0,'g',rate<0.001 ? 4 : 3);
+                }
+                html+="<p style=\"margin:2px 0\">"+icon+line+"</p>";
+            }
+            if(unlock<4) html+="<p style=\"color:#a7bac1\">Drop chances show after more kills.</p>";
+        }
+        detailText->setHtml(html);
+        detailText->verticalScrollBar()->setValue(0);
+    }
+    QWidget *buildBestiaryView() {
+        bestiaryView=new QWidget;
+        auto *layout=new QVBoxLayout(bestiaryView);
+        layout->setContentsMargins(0,0,0,0); layout->setSpacing(4);
+        auto *filters=new QHBoxLayout;
+        bestiaryFilters=new QButtonGroup(this);
+        for(const auto &[label,key]:{std::pair{"All","all"},{"Enemies","enemy"},{"Bosses","boss"},{"Critters","critter"},{"Town","town"},{"Found","found"}}) {
+            auto *button=new QPushButton(label);
+            button->setCheckable(true); button->setMinimumHeight(32); button->setProperty("filter",QString(key));
+            bestiaryFilters->addButton(button); filters->addWidget(button);
+            if(QString(key)=="all") button->setChecked(true);
+        }
+        connect(bestiaryFilters,&QButtonGroup::buttonClicked,this,[this]{filterBestiary();});
+        layout->addLayout(filters);
+        bestiaryGrid=new QListWidget;
+        bestiaryGrid->setViewMode(QListView::IconMode);
+        bestiaryGrid->setIconSize(QSize(44,44));
+        bestiaryGrid->setGridSize(QSize(84,90));
+        bestiaryGrid->setResizeMode(QListView::Adjust);
+        bestiaryGrid->setMovement(QListView::Static);
+        bestiaryGrid->setTextElideMode(Qt::ElideRight);
+        bestiaryGrid->setWordWrap(true);
+        bestiaryGrid->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        QScroller::grabGesture(bestiaryGrid->viewport(),QScroller::TouchGesture);
+        layout->addWidget(bestiaryGrid,1);
+        bestiaryInfo=new QLabel("Loading bestiary…");
+        layout->addWidget(bestiaryInfo);
+        connect(bestiaryGrid,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){inspectBestiary(item);});
+        connect(&portraitLoader,&QTimer::timeout,this,[this]{loadPortraits();});
+        bestiaryView->hide();
+        return bestiaryView;
+    }
     QWidget *buildPeoplePage() {
         peoplePage=new QWidget;
-        auto *layout=new QVBoxLayout(peoplePage);
+        auto *page=new QVBoxLayout(peoplePage);
+        page->setContentsMargins(0,0,0,0); page->setSpacing(4);
+        bestiaryToggle=new QPushButton("Bestiary");
+        bestiaryToggle->setCheckable(true); bestiaryToggle->setMinimumHeight(32); bestiaryToggle->hide();
+        auto *top=new QHBoxLayout; top->addStretch(1); top->addWidget(bestiaryToggle);
+        page->addLayout(top);
+        peopleView=new QWidget;
+        auto *layout=new QVBoxLayout(peopleView);
         layout->setContentsMargins(0,0,0,0); layout->setSpacing(4);
+        page->addWidget(peopleView,1);
+        page->addWidget(buildBestiaryView(),1);
+        connect(bestiaryToggle,&QPushButton::toggled,this,[this](bool on){
+            peopleView->setVisible(!on); bestiaryView->setVisible(on);
+            if(on) requestBestiary(); else requestPeople();
+        });
         peopleList=new QListWidget;
         peopleList->setIconSize(QSize(28,28));
         peopleList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -2380,7 +2571,7 @@ public:
             refreshItems();
             if(tabs->widget(index)==craftPage) { requestRecipes(); craftRefresh.start(2000); }
             else craftRefresh.stop();
-            if(tabs->widget(index)==peoplePage) { requestPeople(); peopleRefresh.start(1500); }
+            if(tabs->widget(index)==peoplePage) { if(bestiaryToggle->isChecked()) requestBestiary(); else requestPeople(); peopleRefresh.start(1500); }
             else peopleRefresh.stop();
             if(tabs->widget(index)==chatPage) { requestChat(); chatRefresh.start(1000); if(emoteToggle->isChecked()) requestEmotes(); }
             else chatRefresh.stop();
@@ -2424,6 +2615,10 @@ public:
                     showPeople(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="chat_log")
                     showChat(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="bestiary")
+                    showBestiary(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="bestiary_entry")
+                    showBestiaryEntry(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="emotes")
                     showEmotes(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="housing_result")

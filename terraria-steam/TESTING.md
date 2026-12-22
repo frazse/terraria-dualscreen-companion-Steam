@@ -28,6 +28,9 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [ ] **Chat log:** the Chat tab shows recent chat lines in the game's colours, such as NPC arrivals; item links show the item name.
 - [ ] **Send chat:** type with the panel keyboard (Shift capitalises one letter) and Send; the message appears in the game's chat. Try `/roll`.
 - [ ] **Emotes:** Emotes shows the groups; boss emotes appear only for bosses you have beaten; tapping one shows the bubble over your character.
+- [ ] **Bestiary grid:** People → Bestiary shows portraits in the game's order, silhouettes for unfound creatures and "Found X of Y" matching the game's bestiary.
+- [ ] **Bestiary filters:** Enemies, Bosses, Critters, Town and Found each narrow the grid.
+- [ ] **Bestiary entry:** tap a slime: kills, habitats, stats, description and drops match the game's bestiary page; drop chances show only when the game shows them.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)
