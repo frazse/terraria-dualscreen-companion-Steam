@@ -56,7 +56,7 @@ Add `TERRARIADS_INVENTORY=1` before the launch wrapper to rearrange the inventor
 
 ### Equip and unequip
 
-With the same option, Inventory shows **Equip** for items the game can equip: armour, accessories, dyes, hooks, mounts and pets. It calls the game's own right-click equip routine, which chooses the slot, swaps out the current piece and refuses duplicate accessories or locked accessory slots. Hooks, mounts and pets go to the game's misc equipment slots, which the panel does not show yet. In Equipment, tap an item and **Unequip** to return it to the inventory, as the game's shift-click does. A full inventory refuses the transfer. Equipping an accessory was verified on the CachyOS Linux client. Unequip, armour, dyes and Thor still need verification. The launcher log records whether equipment control was enabled.
+With the same option, Inventory shows **Equip** for items the game can equip: armour, accessories, dyes, hooks, mounts and pets. It calls the game's own right-click equip routine, which chooses the slot, swaps out the current piece and refuses duplicate accessories or locked accessory slots. Hooks, mounts and pets go to the game's misc equipment slots, which the panel does not show yet. In Equipment, tap an item and **Unequip** to return it to the inventory, as the game's shift-click does. A full inventory refuses the transfer. Equipping and unequipping an accessory were verified on the CachyOS Linux client. Armour, dyes and Thor still need verification. The launcher log records whether equipment control was enabled.
 
 ## Diagnostics
 
