@@ -74,6 +74,10 @@ With the same option, a **Craft** tab lists the recipes you can make now and how
 
 With the same option, selecting an accessory on the Equipment tab shows **Hide** / **Show**, the game's visibility tick for that slot. Hidden accessories are marked on the grid. As on PC, armour slots have no visibility tick, and wings are covered because they are accessories. When a pet or light pet is equipped, **Pet** and **Light** buttons above the grid run the game's pet and light toggles. **Loadout 1–3** switch equipment loadouts through the game's loadout routine; the current one is highlighted, and the game refuses a switch while an item is in use. Tap a buff, then **End buff** to remove it with the game's buff right-click routine. Debuffs cannot be ended, as in the game.
 
+### Recipe lookup, banners and repeat crafting
+
+With the same option, the details page of any item or recipe has a **Recipes** button. It lists the recipes that make the item and the recipes that use it, with ingredients and crafting stations, like the Guide's lookup. It matches ingredients with the game's own test, so recipe groups such as "Any Wood" count. Up to 40 and 60 entries are listed. **Banners** on the Craft tab lists the kill banners you have earned and not yet claimed. **Claim 1** and **Claim all** use the game's claim request. As if the inventory were closed, claimed banners go straight to the player rather than onto the cursor. Holding **Craft 1** repeats it, like holding the game's craft button.
+
 ### Sort, favourite, split, drop and use
 
 With the same option, **Sort** appears under the inventory grid while no item is selected. It runs the game's own inventory sort, which leaves the hotbar, coins, ammo and favourites in place. The Chest tab gets a **Sort** button that runs the game's container sort. The item **Details** page for an inventory slot has an action row:
@@ -131,12 +135,11 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. Crafting: a Guide lookup of what makes and uses an item, banner claiming, and hold-to-repeat crafting.
-2. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
-3. Chat with an on-screen keyboard, emotes, and the bestiary.
-4. Inventory drag and drop, edge gestures and reforge percentages in the item window.
-5. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
-6. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
+1. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
+2. Chat with an on-screen keyboard, emotes, and the bestiary.
+3. Inventory drag and drop, edge gestures and reforge percentages in the item window.
+4. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
+5. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 

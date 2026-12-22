@@ -897,6 +897,7 @@ namespace TerrariaDSVanilla
             requirementsText = main.GetMethod("GetRecipeRequirementsText", Flags, null, new[] { recipeType, typeof(bool) }, null);
             craftControl = true;
             log("Crafting control enabled");
+            ConfigureBanners(game);
         }
 
         // Refreshes nearby stations and owned materials as the open inventory would each frame.
@@ -983,6 +984,122 @@ namespace TerrariaDSVanilla
             catch (Exception ex) when (ex is TargetInvocationException || ex is AmbiguousMatchException) { lines = new string[0]; }
             SendPacket(new { version = 1, kind = "recipe_details", token, requestId = id, name = Str(Read(result, "Name")),
                 stack = Int(Read(result, "stack")), ingredients, requires, lines });
+        }
+
+        // The Guide's lookup: recipes that make an item, and recipes that use it, matched
+        // with the game's own required-item test so recipe groups like "Any Wood" count.
+        private static MethodInfo entryMatches;
+        private static string IngredientText(object recipe)
+        {
+            var parts = new List<string>();
+            var required = Read(recipe, "requiredItem") as Array;
+            for (int i = 0; required != null && i < required.Length; i++)
+            {
+                var item = required.GetValue(i);
+                if (IsAir(item)) break;
+                int type = Int(Read(item, "type"));
+                string name = Str(Read(item, "Name"));
+                if (groupText != null)
+                {
+                    var args = new object[] { type, null };
+                    if (Bool(groupText.Invoke(recipe, args)) && args[1] is string group) name = group;
+                }
+                parts.Add(name + " ×" + Int(Read(item, "stack")));
+            }
+            return string.Join(", ", parts);
+        }
+
+        private static void RecipeLookup(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), type = Int(request["type"]);
+            if (!craftControl || id <= 0 || type <= 0) return;
+            var recipes = Static("recipe") as Array;
+            int count = Math.Min(recipes.Length, Int(recipeCountField.GetValue(null)));
+            var makes = new List<object>();
+            var uses = new List<object>();
+            for (int i = 0; i < count && (makes.Count < 40 || uses.Count < 60); i++)
+            {
+                var recipe = recipes.GetValue(i);
+                var result = Read(recipe, "createItem");
+                int resultType = Int(Read(result, "type"));
+                if (resultType <= 0) break;
+                bool usesItem = false;
+                var lookup = Read(recipe, "requiredItemQuickLookup") as Array;
+                for (int j = 0; lookup != null && j < lookup.Length; j++)
+                {
+                    var entry = lookup.GetValue(j);
+                    if (Int(Read(entry, "itemIdOrRecipeGroup")) == 0) break;
+                    if (entryMatches == null) entryMatches = entry.GetType().GetMethod("Matches", Flags, null, new[] { typeof(int) }, null);
+                    if (entryMatches != null && Bool(entryMatches.Invoke(entry, new object[] { type }))) { usesItem = true; break; }
+                }
+                bool makesItem = resultType == type;
+                if (!makesItem && !usesItem) continue;
+                var row = new { recipe = i, type = resultType, name = Str(Read(result, "Name")), stack = Int(Read(result, "stack")),
+                    ingredients = IngredientText(recipe),
+                    requires = requirementsText == null ? "" : Str(requirementsText.Invoke(null, new object[] { recipe, true })) };
+                if (makesItem && makes.Count < 40) makes.Add(row);
+                if (usesItem && uses.Count < 60) uses.Add(row);
+            }
+            // Keep the reply inside one datagram.
+            while (true)
+            {
+                var packet = new { version = 1, kind = "recipe_lookup", token, requestId = id, type, makes, uses,
+                    truncated = makes.Count >= 40 || uses.Count >= 60 };
+                if (System.Text.Encoding.UTF8.GetByteCount(Encode(packet)) <= 60000 || uses.Count == 0) { SendPacket(packet); return; }
+                uses.RemoveRange(uses.Count * 3 / 4, uses.Count - uses.Count * 3 / 4);
+            }
+        }
+
+        // Earned kill banners, claimed through the game's own claim request.
+        private static MethodInfo claimableBanners, requestBannerClaim, bannerToItem;
+        private static void ConfigureBanners(Assembly game)
+        {
+            var banners = game.GetType("Terraria.GameContent.BannerSystem");
+            claimableBanners = banners?.GetMethod("GetClaimableBannerCounts", Flags, null, Type.EmptyTypes, null);
+            requestBannerClaim = banners?.GetMethod("RequestBannerClaim", Flags, null, new[] { typeof(int), typeof(int) }, null);
+            bannerToItem = banners?.GetMethod("BannerToItem", Flags, null, new[] { typeof(int) }, null);
+            if (claimableBanners == null || requestBannerClaim == null || bannerToItem == null) claimableBanners = null;
+            log(claimableBanners == null ? "Banner claiming unavailable" : "Banner claiming enabled");
+        }
+
+        private static void SendBanners(Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]);
+            if (claimableBanners == null || id <= 0) return;
+            var counts = claimableBanners.Invoke(null, null) as ushort[];
+            var list = new List<object>();
+            var names = main.Assembly.GetType("Terraria.Lang")?.GetMethod("GetItemNameValue", Flags, null, new[] { typeof(int) }, null);
+            for (int i = 1; counts != null && i < counts.Length && list.Count < 300; i++)
+            {
+                if (counts[i] == 0) continue;
+                int type = Int(bannerToItem.Invoke(null, new object[] { i }));
+                list.Add(new { banner = i, type, count = (int)counts[i], name = names == null ? "Banner" : Str(names.Invoke(null, new object[] { type })) });
+            }
+            SendPacket(new { version = 1, kind = "banners", token, requestId = id, banners = list });
+        }
+
+        private static void ClaimBanner(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), banner = Int(request["banner"]);
+            if (claimableBanners == null || id <= 0) return;
+            string reason = InventoryBusy(player, Read(player, "inventory") as Array);
+            var counts = claimableBanners.Invoke(null, null) as ushort[];
+            if (reason == null && (counts == null || banner <= 0 || banner >= counts.Length || counts[banner] == 0)) reason = "changed";
+            if (reason == null)
+            {
+                int amount = Math.Max(1, Math.Min(counts[banner], Int(request["amount"])));
+                // With the inventory open the game puts claimed banners on the cursor; the panel
+                // claims as with the inventory closed, so they go straight to the player.
+                var open = Member(main, "playerInventory") as FieldInfo;
+                bool wasOpen = Bool(open?.GetValue(null));
+                try
+                {
+                    open?.SetValue(null, false);
+                    requestBannerClaim.Invoke(null, new object[] { banner, amount });
+                }
+                finally { open?.SetValue(null, wasOpen); }
+            }
+            InventoryResult(id, "banner", reason);
         }
 
         private static void Craft(object player, Dictionary<string, object> request)
@@ -1632,6 +1749,9 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "craft_list") { SendRecipes(player, obj); continue; }
                     if (Str(kind) == "craft") { Craft(player, obj); continue; }
                     if (Str(kind) == "recipe_details") { SendRecipeDetails(player, obj); continue; }
+                    if (Str(kind) == "recipe_lookup") { RecipeLookup(player, obj); continue; }
+                    if (Str(kind) == "banner_list") { SendBanners(obj); continue; }
+                    if (Str(kind) == "banner_claim") { ClaimBanner(player, obj); continue; }
                     if (Str(kind) == "chest_take") { TakeFromChest(player, obj); continue; }
                     if (Str(kind) == "chest_store") { StoreInChest(player, obj); continue; }
                     if (Str(kind) == "chest_action") { ChestAction(player, obj); continue; }
@@ -2149,7 +2269,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"worldId",WorldId()}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"itemActions",itemActions.ToArray()}, {"paused",Bool(Static("ingameOptionsWindow"))}, {"pauseControl",optionsOpen != null && optionsClose != null}, {"info",SafeInfoReadings(player)}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"bannerControl",claimableBanners != null}, {"itemActions",itemActions.ToArray()}, {"paused",Bool(Static("ingameOptionsWindow"))}, {"pauseControl",optionsOpen != null && optionsClose != null}, {"info",SafeInfoReadings(player)}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;

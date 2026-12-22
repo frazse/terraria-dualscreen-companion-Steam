@@ -888,6 +888,46 @@ class Panel : public QWidget {
         markDelete->setEnabled(map->selectedWaypoint()>=0);
         if(!markButton->isEnabled()) markButton->setChecked(false);
     }
+    QPushButton *bannersButton=nullptr, *claimOne=nullptr, *claimAll=nullptr;
+    QListWidget *bannerList=nullptr;
+    QWidget *bannerRow=nullptr;
+    int bannerRequest=0;
+    QJsonArray shownBanners;
+    void requestBanners() {
+        if(!gamePort || !bannersButton->isChecked()) return;
+        auto request=QJsonObject{{"version",1},{"kind","banner_list"},{"token",token},{"requestId",++bannerRequest}};
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+    }
+    void showBanners(const QJsonObject &obj) {
+        if(obj.value("requestId").toInt()!=bannerRequest) return;
+        const auto list=obj.value("banners").toArray();
+        craftInfo->setText(list.isEmpty() ? "No banners to claim. Kill 50 of a creature to earn its banner." : QString(list.size()==1 ? "1 banner to claim" : "%1 banners to claim").arg(list.size()));
+        if(list==shownBanners) return;
+        shownBanners=list;
+        const int keep=bannerList->currentItem() ? bannerList->currentItem()->data(Qt::UserRole).toInt() : -1;
+        bannerList->clear();
+        for(const auto value:list) {
+            const auto b=value.toObject();
+            auto *row=new QListWidgetItem(QString("%1  ×%2").arg(b.value("name").toString()).arg(b.value("count").toInt()));
+            row->setData(Qt::UserRole,b.value("banner").toInt());
+            row->setData(Qt::UserRole+1,b.value("count").toInt());
+            const QImage sprite=loadIcon("Item",b.value("type").toInt());
+            if(!sprite.isNull()) row->setIcon(QIcon(QPixmap::fromImage(sprite)));
+            bannerList->addItem(row);
+            if(row->data(Qt::UserRole).toInt()==keep) bannerList->setCurrentItem(row);
+        }
+        updateBannerButtons();
+    }
+    void updateBannerButtons() {
+        const bool chosen=bannerList->currentItem()!=nullptr;
+        claimOne->setEnabled(chosen); claimAll->setEnabled(chosen);
+    }
+    void claimBanner(bool all) {
+        auto *row=bannerList->currentItem();
+        if(!row) return;
+        sendInventoryRequest({{"kind","banner_claim"},{"banner",row->data(Qt::UserRole).toInt()},
+            {"amount",all ? row->data(Qt::UserRole+1).toInt() : 1}});
+    }
     void requestRecipes() {
         if(!gamePort || !craftControl || !craftPage->isVisible()) return;
         auto request=QJsonObject{{"version",1},{"kind","craft_list"},{"token",token},{"requestId",++recipeRequest}};
@@ -1083,6 +1123,44 @@ class Panel : public QWidget {
         itemActionRow->setVisible(!favoriteButton->isHidden() || !splitButton->isHidden() ||
             !dropButton->isHidden() || !useButton->isHidden());
     }
+    QPushButton *lookupButton=nullptr;
+    int lookupType=0;
+    QString lookupName;
+    void setLookup(int type,const QString &name) {
+        lookupType=type; lookupName=name;
+        lookupButton->setVisible(craftControl && type>0);
+    }
+    // The Guide's lookup: what makes this item and what it is used in.
+    void lookupRecipes() {
+        if(!gamePort || lookupType<=0) return;
+        const int type=lookupType; const QString name=lookupName;
+        const int id=openDetails("Recipes for "+name,"Looking up recipes…");
+        auto request=QJsonObject{{"version",1},{"kind","recipe_lookup"},{"token",token},{"requestId",id},{"type",type}};
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+    }
+    void showRecipeLookup(const QJsonObject &obj) {
+        if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
+        detailText->setProperty("waiting",false);
+        const auto rows=[](const QJsonArray &list){
+            QStringList lines;
+            for(const auto value:list) {
+                const auto r=value.toObject();
+                QString line="• "+r.value("name").toString();
+                if(r.value("stack").toInt()>1) line+=QString(" ×%1").arg(r.value("stack").toInt());
+                line+="\n   "+r.value("ingredients").toString();
+                if(!r.value("requires").toString().isEmpty()) line+="\n   "+r.value("requires").toString();
+                lines<<line;
+            }
+            return lines.join("\n");
+        };
+        const auto makes=obj.value("makes").toArray(), uses=obj.value("uses").toArray();
+        QStringList sections{detailText->property("itemHeading").toString()};
+        sections<<(makes.isEmpty() ? "Not crafted from a recipe." : "Made by\n"+rows(makes));
+        sections<<(uses.isEmpty() ? "Not used in any recipe." : "Used in\n"+rows(uses));
+        if(obj.value("truncated").toBool()) sections<<"(list shortened)";
+        detailText->setPlainText(sections.join("\n\n"));
+        detailText->verticalScrollBar()->setValue(0);
+    }
     void itemAction(const QString &action) {
         if(actionSlot<0) return;
         sendInventoryRequest({{"kind","item_action"},{"action",action},{"slot",actionSlot},{"type",actionType}});
@@ -1118,13 +1196,19 @@ class Panel : public QWidget {
                 });
             });
             layout->addWidget(itemActionRow);
+            auto *bottom=new QHBoxLayout;
+            lookupButton=new QPushButton("Recipes");
+            lookupButton->setMinimumHeight(36); lookupButton->hide();
+            connect(lookupButton,&QPushButton::clicked,this,[this]{lookupRecipes();});
             auto *close=new QPushButton("Back to slots");
             close->setMinimumHeight(36);
-            layout->addWidget(close);
+            bottom->addWidget(lookupButton); bottom->addWidget(close,1);
+            layout->addLayout(bottom);
             connect(close,&QPushButton::clicked,detailsPage,&QWidget::hide);
         }
         detailText->setPlainText(heading+"\n\n"+loading);
         actionSlot=-1; actionUse.clear(); dropArmed=false; updateItemActionRow();
+        lookupType=0; lookupName.clear(); lookupButton->hide();
         detailsPage->setGeometry(rect());
         detailsPage->raise();
         detailsPage->show();
@@ -1145,6 +1229,7 @@ class Panel : public QWidget {
             {"requestId",id},{"container",container},{"slot",item.value("slot")},
             {"type",item.value("type")},{"name",name}};
         socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+        setLookup(item.value("type").toInt(),name);
         if(container=="inventory") {
             actionSlot=item.value("slot").toInt(-1); actionType=item.value("type").toInt();
             actionStack=item.value("stack").toInt(); actionFavorite=item.value("favorite").toBool();
@@ -1155,6 +1240,7 @@ class Panel : public QWidget {
         auto *row=recipeList->currentItem();
         if(!gamePort || !row) return;
         const int id=openDetails(row->text(),"Loading recipe…");
+        setLookup(row->data(Qt::UserRole+1).toInt(),row->data(Qt::UserRole+3).toString());
         auto request=QJsonObject{{"version",1},{"kind","recipe_details"},{"token",token},{"requestId",id},
             {"recipe",row->data(Qt::UserRole).toInt()},{"type",row->data(Qt::UserRole+1).toInt()}};
         socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
@@ -1261,6 +1347,7 @@ class Panel : public QWidget {
         if(!awaitingMove || obj.value("requestId").toInt()!=moveRequest) return;
         awaitingMove=false;
         if(obj.value("action").toString()=="craft") requestRecipes();
+        if(obj.value("action").toString()=="banner") requestBanners();
         const QString reason=obj.value("reason").toString(), action=obj.value("action").toString();
         actionFeedback=obj.value("ok").toBool() ? (action=="equip" ? "Equipped" : action=="unequip" ? "Moved to inventory"
                 : action=="trash" ? "Moved to trash" : action=="take" ? "Moved to inventory"
@@ -1269,7 +1356,7 @@ class Panel : public QWidget {
                 : action=="stack" ? "Quick stacked" : action=="restock" ? "Restocked"
                 : action=="sort" || action=="chest_sort" ? "Sorted" : action=="favorite" ? "Favourite changed"
                 : action=="visibility" ? "Visibility changed" : action=="pet" ? "Pet toggled" : action=="light" ? "Light pet toggled"
-                : action=="loadout" ? "Loadout switched" : action=="buff" ? "Buff ended"
+                : action=="loadout" ? "Loadout switched" : action=="buff" ? "Buff ended" : action=="banner" ? "Banner claimed"
                 : action=="split" ? "Stack split" : action=="drop" ? "Dropped" : action=="use" ? "Done"
                 : action=="craft" ? (obj.value("onCursor").toBool() ? "Crafted; no room, the item is on the cursor" : "Crafted")
                 : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
@@ -1431,10 +1518,14 @@ class Panel : public QWidget {
         const bool chestControl=obj.value("chestControl").toBool();
         setOpenChest(chestControl ? obj.value("chestId").toInt(-1) : -1);
         chestGrid->setStoreControl(chestControl && openChest!=-1);
+        const bool canBanner=obj.value("bannerControl").toBool();
+        bannersButton->setVisible(canBanner);
+        if(!canBanner && bannersButton->isChecked()) bannersButton->setChecked(false);
         const bool canCraft=obj.value("craftControl").toBool();
         if(canCraft!=craftControl) {
             craftControl=canCraft;
             tabs->setTabVisible(tabs->indexOf(craftPage),canCraft);
+            if(lookupButton && detailsPage && !detailsPage->isVisible()) lookupButton->setVisible(false);
             updateCraftButtons();
         }
         if(openChest!=-1 && obj.contains("chest")) {
@@ -1679,7 +1770,9 @@ public:
         auto *keysButton=new QPushButton("Keys");
         keysButton->setCheckable(true);
         keysButton->setMinimumHeight(32);
-        searchRow->addWidget(recipeSearch,1); searchRow->addWidget(keysButton);
+        bannersButton=new QPushButton("Banners");
+        bannersButton->setCheckable(true); bannersButton->setMinimumHeight(32); bannersButton->hide();
+        searchRow->addWidget(recipeSearch,1); searchRow->addWidget(keysButton); searchRow->addWidget(bannersButton);
         craftLayout->addLayout(searchRow);
         auto *keypad=new QWidget;
         auto *keyGrid=new QGridLayout(keypad);
@@ -1717,6 +1810,33 @@ public:
         craftDetails=new QPushButton("Details");
         for(auto *button:{craftDetails,craftOne,craftTen,craftMax}) { button->setMinimumHeight(36); craftButtons->addWidget(button); }
         craftLayout->addLayout(craftButtons);
+        bannerList=new QListWidget;
+        bannerList->setIconSize(QSize(28,28));
+        bannerList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        QScroller::grabGesture(bannerList->viewport(),QScroller::TouchGesture);
+        bannerList->hide();
+        craftLayout->insertWidget(craftLayout->indexOf(recipeList)+1,bannerList,1);
+        bannerRow=new QWidget;
+        auto *bannerButtons=new QHBoxLayout(bannerRow);
+        bannerButtons->setContentsMargins(0,0,0,0);
+        claimOne=new QPushButton("Claim 1"); claimAll=new QPushButton("Claim all");
+        for(auto *button:{claimOne,claimAll}) { button->setMinimumHeight(36); bannerButtons->addWidget(button); }
+        bannerRow->hide();
+        craftLayout->addWidget(bannerRow);
+        connect(claimOne,&QPushButton::clicked,this,[this]{claimBanner(false);});
+        connect(claimAll,&QPushButton::clicked,this,[this]{claimBanner(true);});
+        connect(bannerList,&QListWidget::currentItemChanged,this,[this]{updateBannerButtons();});
+        connect(bannersButton,&QPushButton::toggled,this,[this,keysButton,keypad,craftButtons](bool on){
+            recipeList->setVisible(!on); recipeSearch->setVisible(!on); keysButton->setVisible(!on);
+            if(on) { keysButton->setChecked(false); keypad->hide(); }
+            for(auto *button:{craftDetails,craftOne,craftTen,craftMax}) button->setVisible(!on);
+            bannerList->setVisible(on); bannerRow->setVisible(on);
+            Q_UNUSED(craftButtons);
+            if(on) requestBanners(); else requestRecipes();
+            updateBannerButtons();
+        });
+        // Holding Craft 1 repeats, like holding the craft button in the game.
+        craftOne->setAutoRepeat(true); craftOne->setAutoRepeatDelay(500); craftOne->setAutoRepeatInterval(250);
         connect(craftOne,&QPushButton::clicked,this,[this]{craft(1);});
         connect(craftTen,&QPushButton::clicked,this,[this]{craft(10);});
         connect(craftMax,&QPushButton::clicked,this,[this]{craft(-1);});
@@ -1727,7 +1847,7 @@ public:
         tabs->addTab(craftPage, "Craft");
         tabs->setTabVisible(tabs->indexOf(craftPage),false);
         // Recipes are listed only while the tab is open; the game is not scanned otherwise.
-        connect(&craftRefresh,&QTimer::timeout,this,[this]{requestRecipes();});
+        connect(&craftRefresh,&QTimer::timeout,this,[this]{ if(bannersButton->isChecked()) requestBanners(); else requestRecipes(); });
         tabs->setTabVisible(tabs->indexOf(chestPage),false);
         layout->addWidget(tabs, 1);
         connect(tabs,&QTabWidget::currentChanged,this,[this,mapPage](int index){
@@ -1772,6 +1892,10 @@ public:
                     showRecipes(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="recipe_details")
                     showRecipeDetails(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="recipe_lookup")
+                    showRecipeLookup(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="banners")
+                    showBanners(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="inventory_result")
                     moveResult(obj);
             }
@@ -1786,6 +1910,7 @@ public:
                 itemActions.clear(); inventory->setSortControl(false); chestSort->hide();
                 pauseAvailable=false; pauseButton->hide(); refreshInfo({});
                 petButton->hide(); lightButton->hide(); for(auto *button:loadoutButtons) button->hide();
+                bannersButton->setChecked(false); bannersButton->hide(); bannerList->clear(); shownBanners={};
                 gear->setHiddenAccessories({});
                 setOpenChest(-1); chestGrid->setStoreControl(false);
                 craftControl=false; tabs->setTabVisible(tabs->indexOf(craftPage),false);
