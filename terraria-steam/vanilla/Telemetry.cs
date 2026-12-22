@@ -231,6 +231,14 @@ namespace TerrariaDSVanilla
 
         // Resolve the game's own explored-map accessor and color converter once.
         // Compiled expressions avoid boxing and reflection per tile.
+        // Stable per-world key for panel-side waypoints. Falls back to the numeric world id.
+        private static string WorldId()
+        {
+            var id = Read(Static("ActiveWorldFileData"), "UniqueId");
+            if (id is Guid guid && guid != Guid.Empty) return guid.ToString();
+            return "id-" + Int(Static("worldID"));
+        }
+
         private static Func<object, int, int, int> MakeMapReader(Type worldMapType)
         {
             var indexer = worldMapType.GetProperties(Flags).FirstOrDefault(p =>
@@ -1461,7 +1469,7 @@ namespace TerrariaDSVanilla
                 var buffs = Buffs(player);
                 var payload = new Dictionary<string, object> {
                     {"version",1}, {"kind","state"}, {"token",token}, {"player",Str(Read(player,"name"))},
-                    {"world",Str(Static("worldName"))}, {"health",Int(Read(player,"statLife"))},
+                    {"world",Str(Static("worldName"))}, {"worldId",WorldId()}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
                     {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}

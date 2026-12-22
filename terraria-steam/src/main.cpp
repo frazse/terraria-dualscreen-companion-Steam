@@ -41,6 +41,32 @@ class MapView : public QWidget {
     qreal pinchScale=1;
     QPointF pinchStart, pinchCenter;
     int visualSequence=-1;
+    QList<QPoint> marks;
+    int selectedMark=-1;
+    bool marking=false;
+    // Map rectangle as currently drawn, including an unfinished drag or pinch.
+    QRectF drawnRect() const {
+        QRectF target=targetRect();
+        target.translate(dragOffset);
+        if(pinching || pinchScale!=1)
+            target=QRectF(pinchCenter+(target.topLeft()-pinchStart)*pinchScale,target.size()*pinchScale);
+        return target;
+    }
+    QPointF toScreen(QPointF tile,const QRectF &target) const {
+        return QPointF(target.x()+(tile.x()-originX)*target.width()/spanX,
+                       target.y()+(tile.y()-originY)*target.height()/spanY);
+    }
+    int markAt(QPointF pos) const {
+        if(worldW<=0) return -1;
+        const QRectF target=drawnRect();
+        int best=-1; qreal bestDistance=20;
+        for(int i=0;i<marks.size();++i) {
+            const QPointF delta=toScreen(marks[i],target)-pos;
+            const qreal distance=std::hypot(delta.x(),delta.y());
+            if(distance<bestDistance) { best=i; bestDistance=distance; }
+        }
+        return best;
+    }
     void resetTransform() {
         dragOffset={}; pinchScale=1; visualSequence=-1;
     }
@@ -65,6 +91,33 @@ public:
     MapView() { grabGesture(Qt::PinchGesture); }
     std::function<void()> onRequest;
     std::function<void(const QString&)> onInfo;
+    std::function<void(QPoint)> onMark;
+    std::function<void()> onMarksChanged;
+    static constexpr int MaxMarks=30;
+    const QList<QPoint> &waypoints() const { return marks; }
+    int selectedWaypoint() const { return selectedMark; }
+    bool hasWorld() const { return worldW>0; }
+    QPoint player() const { return QPoint(playerX,playerY); }
+    void setWaypoints(QList<QPoint> next) {
+        marks=std::move(next); selectedMark=-1;
+        if(onMarksChanged) onMarksChanged();
+        updateInfo(); update();
+    }
+    void setMarking(bool value) { marking=value; }
+    void selectWaypoint(int index) {
+        selectedMark=index>=0 && index<marks.size() ? index : -1;
+        if(onMarksChanged) onMarksChanged();
+        updateInfo(); update();
+    }
+    // Direction and distance from the player to the selected waypoint, in tiles.
+    QString waypointText() const {
+        if(selectedMark<0 || selectedMark>=marks.size()) return {};
+        const QPoint delta=marks[selectedMark]-QPoint(playerX,playerY);
+        QStringList parts;
+        if(delta.x()) parts<<QString("%1 %2").arg(qAbs(delta.x())).arg(delta.x()>0?"east":"west");
+        if(delta.y()) parts<<QString("%1 %2").arg(qAbs(delta.y())).arg(delta.y()>0?"down":"up");
+        return QString("W%1 %2").arg(selectedMark+1).arg(parts.isEmpty()?"here":parts.join(", "));
+    }
     void reset() {
         map=QImage(); worldW=worldH=spanX=spanY=0; if(active || sequence>0) ++sequence; mode=desiredMode="overview"; desiredStep=2;
         generation=-1; patchCount=0; receivedPatches.clear();
@@ -90,6 +143,8 @@ public:
         if(patchCount>0 && receivedPatches.size()<patchCount)
             info+=QString(" • detail %1%").arg(100*receivedPatches.size()/patchCount);
         if(worldW>0) info+=QString(" • X %1 / Y %2").arg(playerX).arg(playerY);
+        if(worldW>0 && marking) info="Tap the map to place a waypoint";
+        else if(worldW>0 && selectedMark>=0) info+=" • "+waypointText();
         onInfo(worldW<=0?"Local map preview":info);
     }
     QJsonObject requestPayload() const {
@@ -218,7 +273,17 @@ protected:
         if(target.isEmpty()) return;
         const double tx=double(spanX)/target.width();
         const double ty=double(spanY)/target.height();
-        if(std::hypot(delta.x(),delta.y())<8 && mode=="overview") {
+        const bool tap=std::hypot(delta.x(),delta.y())<8;
+        const int hit=tap && !marking ? markAt(e->position()) : -1;
+        if(tap && marking) {
+            resetTransform();
+            if(target.contains(e->position().toPoint()) && onMark)
+                onMark(QPoint(qBound(0,originX+int((e->position().x()-target.x())*tx),worldW-1),
+                              qBound(0,originY+int((e->position().y()-target.y())*ty),worldH-1)));
+        } else if(hit>=0) {
+            resetTransform();
+            selectWaypoint(hit==selectedMark ? -1 : hit);
+        } else if(tap && mode=="overview") {
             QPoint center(originX+int((e->position().x()-target.x())*tx),
                 originY+int((e->position().y()-target.y())*ty));
             request("manual",center,qMax(1,step/4));
@@ -243,17 +308,43 @@ protected:
             p.drawText(rect(),Qt::AlignCenter,"Waiting for explored map…");
             return;
         }
-        QRectF target=targetRect();
-        target.translate(dragOffset);
-        if(pinching || pinchScale!=1) {
-            target=QRectF(pinchCenter+(target.topLeft()-pinchStart)*pinchScale,target.size()*pinchScale);
-        }
+        const QRectF target=drawnRect();
         p.drawImage(target,map);
+        if(worldW>0) paintMarks(p,target);
         QPointF fraction=worldW>0?QPointF(double(playerX-originX)/spanX,double(playerY-originY)/spanY):
             QPointF((marker.x()+0.5)/map.width(),(marker.y()+0.5)/map.height());
         if(fraction.x()>=0 && fraction.y()>=0 && fraction.x()<1 && fraction.y()<1) {
             QPointF loc(target.x()+fraction.x()*target.width(),target.y()+fraction.y()*target.height());
             p.setPen(QPen(Qt::black,3)); p.setBrush(QColor("#f3de87")); p.drawEllipse(loc,6,6);
+        }
+    }
+    // Waypoints outside the view are drawn as arrows on the edge, pointing at them.
+    void paintMarks(QPainter &p,const QRectF &target) {
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF bounds=QRectF(rect()).adjusted(10,10,-10,-10);
+        QFont font=p.font(); font.setPointSize(9); font.setBold(true); p.setFont(font);
+        for(int i=0;i<marks.size();++i) {
+            const bool chosen=i==selectedMark;
+            const QColor fill=chosen?QColor("#ff7a59"):QColor("#59c3ff");
+            const QPointF loc=toScreen(marks[i],target);
+            p.setPen(QPen(Qt::black,2)); p.setBrush(fill);
+            if(bounds.contains(loc)) {
+                const qreal r=chosen?9:7;
+                p.drawPolygon(QPolygonF{{loc.x(),loc.y()-r},{loc.x()+r,loc.y()},{loc.x(),loc.y()+r},{loc.x()-r,loc.y()}});
+                const QString label=QString::number(i+1);
+                const QRectF box(loc.x()+r,loc.y()-r-12,30,16);
+                p.setPen(Qt::black); p.drawText(box.translated(1,1),label);
+                p.setPen(fill); p.drawText(box,label);
+                continue;
+            }
+            const QPointF center=bounds.center();
+            const QPointF dir=loc-center;
+            const qreal scale=qMin(dir.x()?qAbs(bounds.width()/2/dir.x()):1e9,dir.y()?qAbs(bounds.height()/2/dir.y()):1e9);
+            const QPointF edge=center+dir*scale;
+            const qreal angle=std::atan2(dir.y(),dir.x());
+            const qreal size=chosen?12:8;
+            auto at=[&](qreal a,qreal d){return edge+QPointF(std::cos(angle+a)*d,std::sin(angle+a)*d);};
+            p.drawPolygon(QPolygonF{at(0,0),at(2.5,size),at(-2.5,size)});
         }
     }
 };
@@ -589,6 +680,55 @@ class Panel : public QWidget {
     int recipeRequest=0;
     bool craftControl=false;
     QJsonArray shownRecipes;
+    QString worldKey;
+    QPushButton *markButton=nullptr, *markHere=nullptr, *markDelete=nullptr;
+    // Waypoints live only in the panel, one list per world, in waypoints.json.
+    static QString waypointFile() {
+        return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)+"/waypoints.json";
+    }
+    static QJsonObject readWaypointStore() {
+        QFile file(waypointFile());
+        if(!file.open(QIODevice::ReadOnly) || file.size()>1<<20) return {};
+        return QJsonDocument::fromJson(file.readAll()).object();
+    }
+    void loadWaypoints(const QString &key) {
+        worldKey=key;
+        QList<QPoint> marks;
+        for(const auto &value:readWaypointStore().value(key).toArray()) {
+            const auto mark=value.toObject();
+            if(marks.size()<MapView::MaxMarks) marks<<QPoint(mark.value("x").toInt(),mark.value("y").toInt());
+        }
+        map->setWaypoints(marks);
+    }
+    void saveWaypoints() {
+        if(worldKey.isEmpty()) return;
+        auto store=readWaypointStore();
+        QJsonArray list;
+        for(const auto &mark:map->waypoints()) list.append(QJsonObject{{"x",mark.x()},{"y",mark.y()}});
+        if(list.isEmpty()) store.remove(worldKey); else store.insert(worldKey,list);
+        QDir().mkpath(QFileInfo(waypointFile()).path());
+        QSaveFile file(waypointFile());
+        if(!file.open(QIODevice::WriteOnly)) { qWarning("Cannot save waypoints to %s",qPrintable(waypointFile())); return; }
+        file.write(QJsonDocument(store).toJson(QJsonDocument::Indented));
+        if(!file.commit()) qWarning("Cannot save waypoints to %s",qPrintable(waypointFile()));
+    }
+    void addWaypoint(QPoint tile) {
+        if(worldKey.isEmpty()) return;
+        auto marks=map->waypoints();
+        if(marks.size()>=MapView::MaxMarks) { map->setMarking(false); markButton->setChecked(false); return; }
+        marks<<tile;
+        map->setWaypoints(marks); map->selectWaypoint(marks.size()-1);
+        markButton->setChecked(false);
+        saveWaypoints();
+    }
+    void updateMarkButtons() {
+        const bool ready=connected && !worldKey.isEmpty() && map->hasWorld();
+        const bool room=map->waypoints().size()<MapView::MaxMarks;
+        markButton->setEnabled(ready && room); markHere->setEnabled(ready && room);
+        markButton->setText(room?"Mark":"Full");
+        markDelete->setEnabled(map->selectedWaypoint()>=0);
+        if(!markButton->isEnabled()) markButton->setChecked(false);
+    }
     void requestRecipes() {
         if(!gamePort || !craftControl || !craftPage->isVisible()) return;
         auto request=QJsonObject{{"version",1},{"kind","craft_list"},{"token",token},{"requestId",++recipeRequest}};
@@ -932,6 +1072,9 @@ class Panel : public QWidget {
         age.restart();
         if(!mapRequestAge.isValid() || mapRequestAge.elapsed()>1000) sendMapRequest();
         header->setText(obj.value("player").toString() + "  •  " + obj.value("world").toString());
+        const QString nextWorld=obj.value("worldId").toString();
+        if(nextWorld!=worldKey) loadWaypoints(nextWorld);
+        updateMarkButtons();
         const bool hotbarControl=obj.value("hotbarControl").toBool();
         const bool inventoryControl=obj.value("inventoryControl").toBool();
         inventory->setHotbarControl(hotbarControl);
@@ -1081,6 +1224,26 @@ public:
         connect(plusButton,&QPushButton::clicked,map,[this]{map->zoom(true);});
         connect(followButton,&QPushButton::clicked,map,[this]{map->follow();});
         mapLayout->addLayout(controls);
+        auto *markControls=new QHBoxLayout;
+        markButton=new QPushButton("Mark"); markButton->setCheckable(true);
+        markHere=new QPushButton("Mark here");
+        markDelete=new QPushButton("Delete");
+        for(auto *button:{markButton,markHere,markDelete}) {
+            button->setMinimumHeight(36); markControls->addWidget(button);
+        }
+        connect(markButton,&QPushButton::toggled,map,[this](bool on){map->setMarking(on); map->updateInfo();});
+        connect(markHere,&QPushButton::clicked,map,[this]{addWaypoint(map->player());});
+        connect(markDelete,&QPushButton::clicked,map,[this]{
+            auto marks=map->waypoints();
+            const int index=map->selectedWaypoint();
+            if(index<0 || index>=marks.size()) return;
+            marks.removeAt(index);
+            map->setWaypoints(marks);
+            saveWaypoints();
+        });
+        map->onMark=[this](QPoint tile){addWaypoint(tile);};
+        map->onMarksChanged=[this]{updateMarkButtons();};
+        mapLayout->addLayout(markControls);
         mapLayout->addWidget(map,1);
         auto *mapInfo=new QLabel("Waiting for explored map…");
         mapInfo->setAlignment(Qt::AlignCenter);
@@ -1209,6 +1372,7 @@ public:
                 stats->setText("Defense —"); refreshBuffs({});
                 hp->reset(); mana->reset(); inventory->reset(); gear->reset();
                 inventoryData={}; gearData={}; dyeData={}; trashData={}; selected=-1; location->clear(); map->reset();
+                worldKey.clear(); map->setWaypoints({}); updateMarkButtons();
             }
         });
         watchdog.start(500);
