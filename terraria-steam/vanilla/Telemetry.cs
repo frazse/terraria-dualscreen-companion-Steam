@@ -1758,9 +1758,53 @@ namespace TerrariaDSVanilla
                 explored = Int(Read(tile, "Light")) > 0;
                 int type = Int(Read(tile, "Type"));
                 if (explored && type > 0 && mapLegendName != null) name = Str(mapLegendName.Invoke(null, new object[] { type }));
+                // The game's map legend names only objects; for plain blocks, walls and liquids
+                // fall back to the explored tile itself, named after the item that places it.
+                if (explored && name == "") name = LiveTileName(x, y);
             }
             SendPacket(new { version = 1, kind = "map_tile", token, requestId = id, x, y, explored, name });
         }
+
+        private static Dictionary<int, string> tileNames, wallNames;
+        private static readonly string[] LiquidNames = { "Water", "Lava", "Honey", "Shimmer" };
+
+        private static string LiveTileName(int x, int y)
+        {
+            var tiles = Static("tile") as Array;
+            var tile = tiles?.GetValue(x, y);
+            if (tile == null) return "";
+            if (tileNames == null)
+            {
+                tileNames = new Dictionary<int, string>(); wallNames = new Dictionary<int, string>();
+                var samples = main.Assembly.GetType("Terraria.ID.ContentSamples")?.GetField("ItemsByType", Flags)?.GetValue(null) as IDictionary;
+                if (samples != null)
+                    foreach (DictionaryEntry entry in samples)
+                    {
+                        string itemName = Str(Read(entry.Value, "Name"));
+                        if (itemName == "") continue;
+                        // Grass and herbs are placed by seeds: "Grass Seeds" names the Grass tile.
+                        if (itemName.EndsWith(" Seeds")) itemName = itemName.Substring(0, itemName.Length - 6);
+                        int createTile = Int(Read(entry.Value, "createTile")), createWall = Int(Read(entry.Value, "createWall"));
+                        int itemType = Convert.ToInt32(entry.Key);
+                        if (createTile >= 0 && (!tileNames.ContainsKey(createTile) || itemType < tileOwners[createTile]))
+                        { tileNames[createTile] = itemName; tileOwners[createTile] = itemType; }
+                        if (createWall > 0 && (!wallNames.ContainsKey(createWall) || itemType < wallOwners[createWall]))
+                        { wallNames[createWall] = itemName; wallOwners[createWall] = itemType; }
+                    }
+            }
+            var active = tile.GetType().GetMethod("active", Flags, null, Type.EmptyTypes, null);
+            if (active != null && Bool(active.Invoke(tile, null)) && tileNames.TryGetValue(Int(Read(tile, "type")), out string block))
+                return block;
+            if (Int(Read(tile, "liquid")) > 0)
+            {
+                var liquidType = tile.GetType().GetMethod("liquidType", Flags, null, Type.EmptyTypes, null);
+                int liquid = liquidType == null ? 0 : Int(liquidType.Invoke(tile, null));
+                if (liquid >= 0 && liquid < LiquidNames.Length) return LiquidNames[liquid];
+            }
+            if (wallNames.TryGetValue(Int(Read(tile, "wall")), out string wall)) return wall;
+            return y < Convert.ToDouble(Static("worldSurface")) ? "Sky" : "";
+        }
+        private static readonly Dictionary<int, int> tileOwners = new Dictionary<int, int>(), wallOwners = new Dictionary<int, int>();
 
         private static void TrySendMap(int px, int py, long now)
         {

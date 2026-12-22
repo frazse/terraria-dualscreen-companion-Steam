@@ -93,7 +93,7 @@ Tap the health or mana bar to switch to the game's classic hearts and stars, inc
 
 ## Map NPCs, bosses and block names
 
-The Map tab shows town NPC heads and boss icons from the game's own textures, chosen with the same routines the game's map uses. Bosses get a health bar; worm bosses share one bar. Tap a head to see the NPC's name, or a boss for its name and life. Hold a finger still on the map for about half a second to see the name of the explored block there, as the game's map hover shows it. Unexplored spots say so. The NPC list is sent about once a second, only while the Map tab is open.
+The Map tab shows town NPC heads and boss icons from the game's own textures, chosen with the same routines the game's map uses. Bosses get a health bar; worm bosses share one bar. Tap a head to see the NPC's name, or a boss for its name and life. Hold a finger still on the map for about half a second to see what is at that explored spot. Ores, trees, furniture and other map objects use the game's map hover names; plain blocks, walls and liquids fall back to the tile itself, named after the item that places it (for example "Dirt Block" or "Grass"), and open sky says "Sky". Unexplored spots say so. The NPC list is sent about once a second, only while the Map tab is open.
 
 ## Map waypoints
 
