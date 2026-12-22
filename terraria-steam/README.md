@@ -50,6 +50,10 @@ Preserve your existing Armada game wrapper within the command. Do not remove it.
 
 Add `TERRARIADS_HOTBAR=1` before the launch wrapper to enable hotbar selection in a single-player world. Tap a hotbar slot in Inventory, then tap **Hold item**. The bridge calls Terraria’s own selection routine when its selection state permits a change. The panel highlights the slot reported by the game. Tap **Details** to inspect an occupied slot.
 
+## Optional touchscreen inventory moves
+
+Add `TERRARIADS_INVENTORY=1` before the launch wrapper to rearrange the inventory in a single-player world. It can be combined with `TERRARIADS_HOTBAR=1`. Tap an item in Inventory, tap **Move**, then tap the destination slot. Tap the item again or **Cancel** to abort. Two different items swap places. Two stacks of the same item combine up to the game's maximum stack, and any remainder stays in the original slot. The coin column accepts only coins and the ammo column only items the game's ammo-slot rule allows. The bridge refuses a move while an item is in use or the mouse cursor holds an item. It also refuses the move if either slot changed since the panel last updated. The cursor slot is never moved. The launcher log records whether inventory control was enabled. This option changes your character's inventory, so use a test character first.
+
 ## Diagnostics
 
 ```bash
@@ -72,7 +76,7 @@ ctest --test-dir build --output-on-failure
 dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 ```
 
-Roadmap: measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Verify the new Details screen on Thor and expand coverage of game tooltip formatting and player-adjusted stats. Refine touchscreen layout and gestures after Thor testing. Verify optional touch hotbar selection on the live clients, then add inventory interaction, crafting, chest management and map waypoints. Optional top-screen HUD hiding follows equivalent bottom-screen functionality.
+Roadmap: measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Verify the new Details screen on Thor and expand coverage of game tooltip formatting and player-adjusted stats. Refine touchscreen layout and gestures after Thor testing. Verify optional inventory moves on the live clients, then add crafting, chest management and map waypoints. Optional top-screen HUD hiding follows equivalent bottom-screen functionality.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 
@@ -96,4 +100,4 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 ~/Games/Terraria-DS-S
 
 Enter a single-player world. Check the Inventory, Equipment, and Map tabs and use `~/.local/state/terrariads-steam/linux-probe.log` to confirm startup and the first state and explored-map packets. The vanilla Linux client averaged 55.55 FPS in one 1280×720 Eco capture on the Thor. Benchmark the Linux bridge against that client path.
 
-The [upstream Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) is the feature reference for the Steam version. Hotbar selection is the first opt-in control. Next are live verification and inventory interactions through the game’s own routines, followed by crafting, chests, waypoints, and optional top-screen HUD hiding.
+The [upstream Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) is the feature reference for the Steam version. Hotbar selection and inventory moves are the opt-in controls so far. Next are live verification of inventory moves, equipment changes and trash, followed by crafting, chests, waypoints, and optional top-screen HUD hiding.

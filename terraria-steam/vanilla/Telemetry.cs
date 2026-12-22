@@ -101,6 +101,7 @@ namespace TerrariaDSVanilla
             mapEnabled = Environment.GetEnvironmentVariable("TERRARIADS_MAP") != "0";
             profile = Environment.GetEnvironmentVariable("TERRARIADS_PROFILE") == "1";
             hotbarRequested = Environment.GetEnvironmentVariable("TERRARIADS_HOTBAR") == "1";
+            inventoryRequested = Environment.GetEnvironmentVariable("TERRARIADS_INVENTORY") == "1";
             return true;
         }
 
@@ -111,10 +112,20 @@ namespace TerrariaDSVanilla
             lang = game.GetType("Terraria.Lang");
             mapHelper = game.GetType("Terraria.Map.MapHelper");
             ConfigureHotbar(game);
+            ConfigureInventory(game);
             if (lang != null) buffName = lang.GetMethod("GetBuffName", Flags, null, new[] { typeof(int) }, null);
         }
 
         internal static object Read(Type type, object target, string name)
+        {
+            var member = Member(type, name);
+            var field = member as FieldInfo;
+            if (field != null) return field.GetValue(target);
+            var prop = member as PropertyInfo;
+            return prop == null ? null : prop.GetValue(target, null);
+        }
+
+        private static MemberInfo Member(Type type, string name)
         {
             MemberInfo member;
             lock (Members)
@@ -131,10 +142,7 @@ namespace TerrariaDSVanilla
                     fields[name] = member;
                 }
             }
-            var field = member as FieldInfo;
-            if (field != null) return field.GetValue(target);
-            var prop = member as PropertyInfo;
-            return prop == null ? null : prop.GetValue(target, null);
+            return member;
         }
         private static object Read(object target, string name) =>
             target == null ? null : Read(target.GetType(), target, name);
@@ -479,6 +487,111 @@ namespace TerrariaDSVanilla
                 selected = Int(Read(player, "selectedItem")), requested = (int)slot, allowed });
         }
 
+        private static bool inventoryRequested;
+        private static MethodInfo turnToAir, fitsAmmoSlot, findRecipes;
+        private static PropertyInfo isACoin;
+        private static Action<object, int> setStack;
+        private const int CoinSlots = 50, AmmoSlots = 54, CursorSlot = 58;
+
+        private static object[] DefaultArguments(MethodInfo method) =>
+            method.GetParameters().Select(p => p.HasDefaultValue ? p.DefaultValue : Type.Missing).ToArray();
+
+        private static void ConfigureInventory(Assembly game)
+        {
+            if (!inventoryRequested) return;
+            var itemType = game.GetType("Terraria.Item");
+            if (itemType == null) { log("Inventory control unavailable: Terraria.Item not found"); return; }
+            var air = itemType.GetMethods(Flags).FirstOrDefault(m => m.Name == "TurnToAir" && !m.IsStatic &&
+                m.GetParameters().All(p => p.IsOptional));
+            var ammo = itemType.GetMethod("FitsAmmoSlot", Flags, null, Type.EmptyTypes, null);
+            var coin = itemType.GetProperty("IsACoin", Flags);
+            var stack = Member(itemType, "stack");
+            var stackField = stack as FieldInfo;
+            var stackProperty = stack as PropertyInfo;
+            Action<object, int> setter = null;
+            if (stackField != null && !stackField.IsStatic && !stackField.IsInitOnly && stackField.FieldType == typeof(int))
+                setter = (item, value) => stackField.SetValue(item, value);
+            else if (stackProperty != null && stackProperty.PropertyType == typeof(int) && stackProperty.GetSetMethod(true) != null)
+                setter = (item, value) => stackProperty.SetValue(item, value, null);
+            if (air == null || ammo == null || ammo.IsStatic || ammo.ReturnType != typeof(bool) ||
+                coin == null || coin.PropertyType != typeof(bool) || coin.GetGetMethod(true) == null ||
+                setter == null || Member(itemType, "maxStack") == null)
+            {
+                log("Inventory control unavailable: this Terraria build lacks the expected item slot rules");
+                return;
+            }
+            // Optional: older releases refresh the crafting list through this routine.
+            findRecipes = game.GetType("Terraria.Recipe")?.GetMethods(Flags).FirstOrDefault(m =>
+                m.Name == "FindRecipes" && m.IsStatic && m.GetParameters().All(p => p.IsOptional));
+            turnToAir = air; fitsAmmoSlot = ammo; isACoin = coin; setStack = setter;
+            log("Inventory control enabled" + (findRecipes == null ? " (no recipe refresh routine found)" : ""));
+        }
+
+        private static bool IsAir(object item) =>
+            item == null || Int(Read(item, "type")) <= 0 || Int(Read(item, "stack")) <= 0;
+
+        // The coin and ammo columns accept only what the game's own slot rules allow.
+        private static bool Accepts(int slot, object item)
+        {
+            if (IsAir(item) || slot < CoinSlots) return true;
+            if (slot < AmmoSlots) return Bool(isACoin.GetValue(item, null));
+            return Bool(fitsAmmoSlot.Invoke(item, null));
+        }
+
+        private static void MoveInventoryItem(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]);
+            if (turnToAir == null || id <= 0 || !request.ContainsKey("from") || !request.ContainsKey("to")) return;
+            int from = Int(request["from"]), to = Int(request["to"]);
+            string reason = null;
+            var inventory = Read(player, "inventory") as Array;
+            if (inventory == null || inventory.Length <= CursorSlot || from == to ||
+                from < 0 || from >= CursorSlot || to < 0 || to >= CursorSlot) reason = "slot";
+            else if (Bool(Read(player, "dead")) || Int(Read(player, "itemAnimation")) > 0 ||
+                Int(Read(player, "itemTime")) > 0 || !IsAir(Static("mouseItem")) || !IsAir(inventory.GetValue(CursorSlot)))
+                reason = "busy";
+            object source = null, target = null;
+            if (reason == null)
+            {
+                source = inventory.GetValue(from);
+                target = inventory.GetValue(to);
+                int sourceType = IsAir(source) ? 0 : Int(Read(source, "type"));
+                int targetType = IsAir(target) ? 0 : Int(Read(target, "type"));
+                // The panel's view may be up to one refresh old. Refuse instead of guessing.
+                if (sourceType == 0 || sourceType != Int(request["fromType"]) || targetType != Int(request["toType"]))
+                    reason = "changed";
+                else if (!Accepts(to, source) || !Accepts(from, target)) reason = "rules";
+            }
+            bool merged = false;
+            if (reason == null)
+            {
+                int max = Int(Read(target, "maxStack"));
+                if (!IsAir(target) && Int(Read(source, "type")) == Int(Read(target, "type")) && max > 1 &&
+                    Int(Read(target, "stack")) < max)
+                {
+                    int moved = Math.Min(Int(Read(source, "stack")), max - Int(Read(target, "stack")));
+                    setStack(target, Int(Read(target, "stack")) + moved);
+                    setStack(source, Int(Read(source, "stack")) - moved);
+                    if (Int(Read(source, "stack")) <= 0) turnToAir.Invoke(source, DefaultArguments(turnToAir));
+                    merged = true;
+                }
+                else
+                {
+                    // Item is a reference type; swapping array entries is how the game swaps slots.
+                    inventory.SetValue(target, from);
+                    inventory.SetValue(source, to);
+                }
+                if (findRecipes != null)
+                {
+                    try { findRecipes.Invoke(null, DefaultArguments(findRecipes)); }
+                    catch (TargetInvocationException ex) { log("Recipe refresh failed: " + ex.InnerException); findRecipes = null; }
+                }
+                nextItems = 0;
+            }
+            SendPacket(new { version = 1, kind = "inventory_result", token, requestId = id,
+                ok = reason == null, merged, reason = reason ?? "" });
+        }
+
         // A request changes only the companion's map viewport, never the game or its camera.
         private static void ReadPanelRequests(object player, long now)
         {
@@ -504,6 +617,11 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "hotbar_select")
                     {
                         SelectHotbar(player, obj);
+                        continue;
+                    }
+                    if (Str(kind) == "inventory_move")
+                    {
+                        MoveInventoryItem(player, obj);
                         continue;
                     }
                     if (Str(kind) != "map_view" || !mapEnabled || mapUnsupported) continue;
@@ -881,7 +999,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;
