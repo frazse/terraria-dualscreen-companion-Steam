@@ -1017,6 +1017,7 @@ namespace TerrariaDSVanilla
             int count = Math.Min(recipes.Length, Int(recipeCountField.GetValue(null)));
             var makes = new List<object>();
             var uses = new List<object>();
+            var animations = Static("itemAnimations") as Array;
             for (int i = 0; i < count && (makes.Count < 40 || uses.Count < 60); i++)
             {
                 var recipe = recipes.GetValue(i);
@@ -1035,7 +1036,7 @@ namespace TerrariaDSVanilla
                 bool makesItem = resultType == type;
                 if (!makesItem && !usesItem) continue;
                 var row = new { recipe = i, type = resultType, name = Str(Read(result, "Name")), stack = Int(Read(result, "stack")),
-                    ingredients = IngredientText(recipe),
+                    frames = AnimationFrames(animations, resultType), ingredients = IngredientText(recipe),
                     requires = requirementsText == null ? "" : Str(requirementsText.Invoke(null, new object[] { recipe, true })) };
                 if (makesItem && makes.Count < 40) makes.Add(row);
                 if (usesItem && uses.Count < 60) uses.Add(row);

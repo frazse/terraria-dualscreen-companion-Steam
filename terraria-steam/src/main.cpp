@@ -901,7 +901,7 @@ class Panel : public QWidget {
     void showBanners(const QJsonObject &obj) {
         if(obj.value("requestId").toInt()!=bannerRequest) return;
         const auto list=obj.value("banners").toArray();
-        craftInfo->setText(list.isEmpty() ? "No banners to claim. Kill 50 of a creature to earn its banner." : QString(list.size()==1 ? "1 banner to claim" : "%1 banners to claim").arg(list.size()));
+        craftInfo->setText(list.isEmpty() ? "No banners to claim. Kill 50 of a creature to earn its banner." : (list.size()==1 ? QString("1 banner to claim") : QString("%1 banners to claim").arg(list.size())));
         if(list==shownBanners) return;
         shownBanners=list;
         const int keep=bannerList->currentItem() ? bannerList->currentItem()->data(Qt::UserRole).toInt() : -1;
@@ -952,6 +952,9 @@ class Panel : public QWidget {
         shownRecipes=recipes;
         const int keep=recipeList->currentItem() ? recipeList->currentItem()->data(Qt::UserRole).toInt() : -1;
         const int scroll=recipeList->verticalScrollBar()->value();
+        // Clearing would briefly drop the selection and disable Craft 1, which
+        // releases a held button and stops its repeat after the first craft.
+        const QSignalBlocker quiet(recipeList);
         recipeList->clear();
         for(const auto v:recipes) {
             const auto r=v.toObject();
@@ -1126,6 +1129,7 @@ class Panel : public QWidget {
     QPushButton *lookupButton=nullptr;
     int lookupType=0;
     QString lookupName;
+    QHash<int,QString> lookupNames;
     void setLookup(int type,const QString &name) {
         lookupType=type; lookupName=name;
         lookupButton->setVisible(craftControl && type>0);
@@ -1141,25 +1145,47 @@ class Panel : public QWidget {
     void showRecipeLookup(const QJsonObject &obj) {
         if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
         detailText->setProperty("waiting",false);
-        const auto rows=[](const QJsonArray &list){
-            QStringList lines;
+        auto *doc=detailText->document();
+        // Each result shows its sprite and links to its own lookup, like browsing the Guide.
+        const auto rows=[this,doc](const QJsonArray &list){
+            QString html;
             for(const auto value:list) {
                 const auto r=value.toObject();
-                QString line="• "+r.value("name").toString();
-                if(r.value("stack").toInt()>1) line+=QString(" ×%1").arg(r.value("stack").toInt());
-                line+="\n   "+r.value("ingredients").toString();
-                if(!r.value("requires").toString().isEmpty()) line+="\n   "+r.value("requires").toString();
-                lines<<line;
+                const int type=r.value("type").toInt();
+                lookupNames.insert(type,r.value("name").toString());
+                QString name=r.value("name").toString().toHtmlEscaped();
+                if(r.value("stack").toInt()>1) name+=QString(" ×%1").arg(r.value("stack").toInt());
+                QString icon;
+                const QImage sprite=loadIcon("Item",type);
+                if(!sprite.isNull()) {
+                    const int frames=qBound(1,r.value("frames").toInt(1),sprite.height());
+                    const QUrl url(QString("icon:%1").arg(type));
+                    doc->addResource(QTextDocument::ImageResource,url,
+                        sprite.copy(0,0,sprite.width(),sprite.height()/frames).scaled(28,28,Qt::KeepAspectRatio,Qt::FastTransformation));
+                    icon=QString("<img src=\"%1\" style=\"vertical-align:middle\"> ").arg(url.toString());
+                }
+                html+=QString("<p style=\"margin:6px 0\">%1<a href=\"lookup:%2\" style=\"color:#9fe0c0\"><b>%3</b></a>"
+                    "<br>&nbsp;&nbsp;&nbsp;%4").arg(icon).arg(type).arg(name,r.value("ingredients").toString().toHtmlEscaped());
+                if(!r.value("requires").toString().isEmpty())
+                    html+="<br>&nbsp;&nbsp;&nbsp;<span style=\"color:#a0a8b0\">"+r.value("requires").toString().toHtmlEscaped()+"</span>";
+                html+="</p>";
             }
-            return lines.join("\n");
+            return html;
         };
         const auto makes=obj.value("makes").toArray(), uses=obj.value("uses").toArray();
-        QStringList sections{detailText->property("itemHeading").toString()};
-        sections<<(makes.isEmpty() ? "Not crafted from a recipe." : "Made by\n"+rows(makes));
-        sections<<(uses.isEmpty() ? "Not used in any recipe." : "Used in\n"+rows(uses));
-        if(obj.value("truncated").toBool()) sections<<"(list shortened)";
-        detailText->setPlainText(sections.join("\n\n"));
+        QString html="<p>"+detailText->property("itemHeading").toString().toHtmlEscaped()+"</p>";
+        html+=makes.isEmpty() ? "<p>Not crafted from a recipe.</p>" : "<h3>Made by</h3>"+rows(makes);
+        html+=uses.isEmpty() ? "<p>Not used in any recipe.</p>" : "<h3>Used in</h3>"+rows(uses);
+        if(obj.value("truncated").toBool()) html+="<p>(list shortened)</p>";
+        detailText->setHtml(html);
         detailText->verticalScrollBar()->setValue(0);
+    }
+    void followDetailLink(const QUrl &url) {
+        if(url.scheme()!="lookup") return;
+        const int type=url.path().toInt();
+        if(type<=0) return;
+        setLookup(type,lookupNames.value(type,"Item"));
+        lookupRecipes();
     }
     void itemAction(const QString &action) {
         if(actionSlot<0) return;
@@ -1173,6 +1199,7 @@ class Panel : public QWidget {
             auto *layout=new QVBoxLayout(detailsPage);
             detailText=new QTextBrowser;
             detailText->setOpenLinks(false);
+            connect(detailText,&QTextBrowser::anchorClicked,this,[this](const QUrl &url){followDetailLink(url);});
             QScroller::grabGesture(detailText->viewport(),QScroller::TouchGesture);
             layout->addWidget(detailText,1);
             itemActionRow=new QWidget;
