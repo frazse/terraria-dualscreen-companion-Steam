@@ -503,6 +503,13 @@ class ItemGrid : public QWidget {
     int chestSize=0;
     bool inv() const { return !equipment && !chest; }
     int selected=-1, inspected=-1, moveFrom=-1, moveType=0, trashConfirm=-1;
+    // Drag and drop: pressSlot is where the finger went down; while dragging,
+    // dropSlot is the slot of this grid under the finger and dropTab the tab.
+    int pressSlot=-1, dropSlot=-1;
+    QPointF pressPos;
+    bool dragging=false;
+    QString dropTab, ghostCaption;
+    QLabel *ghost=nullptr;
     QPushButton *details, *hold, *move, *equip, *trash, *store, *sort, *visibility;
     QList<bool> hiddenAccessories;
     bool accessoryHidden(int slot) const { return slot>=0 && slot<hiddenAccessories.size() && hiddenAccessories[slot]; }
@@ -559,6 +566,94 @@ private:
     // Moving to or from the trash slot swaps, so nothing is destroyed.
     bool movable(int slot) const { return (slot>=0 && slot<58) || (slot==TrashSlot && trashControl); }
     void cancelMove() { moveFrom=-1; moveType=0; }
+    int slotAtPoint(QPointF at) const {
+        const auto area=slotArea();
+        if(!area.contains(at.toPoint())) return -1;
+        const auto pos=at-area.topLeft();
+        return slotAt(qBound(0,int(pos.y()*rows()/area.height()),rows()-1),qBound(0,int(pos.x()*columns()/area.width()),columns()-1));
+    }
+    bool canDrag(int slot) const {
+        if(!items.contains(slot)) return false;
+        if(chest) return storeControl;
+        if(equipment) return equipControl;
+        return movable(slot) && (inventoryControl || equipControl || storeControl);
+    }
+    bool canDropOn(int slot) const {
+        return inv() && inventoryControl && slot!=pressSlot && movable(slot) && movable(pressSlot);
+    }
+    // What dropping on a tab does, reusing the slot buttons' actions; empty when nothing.
+    QString tabAction(const QString &tab, bool run) {
+        const auto item=items.value(pressSlot);
+        const int type=item.value("type").toInt();
+        if(item.isEmpty()) return {};
+        if(inv() && tab=="equipment" && equipControl && movable(pressSlot) && item.value("equip").toBool()) {
+            if(run && onEquip) onEquip("inventory",pressSlot,type);
+            return "Equip";
+        }
+        if(inv() && (tab=="chest" || tab=="sell") && storeControl && pressSlot<58 && !item.value("favorite").toBool()) {
+            if(run && onStore) onStore(pressSlot,type);
+            return tab=="sell" ? "Sell" : "Store";
+        }
+        if(equipment && tab=="inventory" && equipControl) {
+            if(run && onEquip) onEquip(pressSlot>=20 ? "dye" : "armor",pressSlot>=20 ? pressSlot-20 : pressSlot,type);
+            return "Unequip";
+        }
+        if(chest && tab=="inventory" && storeControl) {
+            if(run && onTake) onTake(pressSlot,type);
+            return "Take";
+        }
+        return {};
+    }
+    void showGhost(QPointF global) {
+        QWidget *top=window();
+        const QString caption=dropSlot>=0 ? (items.contains(dropSlot) ? "Swap" : "Move") : tabAction(dropTab,false);
+        if(!ghost) {
+            ghost=new QLabel(top);
+            ghost->setAttribute(Qt::WA_TransparentForMouseEvents);
+            ghost->setStyleSheet("background:transparent;");
+            ghostCaption="\x01";
+        }
+        if(caption!=ghostCaption) {
+            ghostCaption=caption;
+            QPixmap picture(96,92);
+            picture.fill(Qt::transparent);
+            QPainter painter(&picture);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setBrush(QColor(16,21,26,200));
+            painter.setPen(QPen(caption.isEmpty() ? QColor("#5d6d74") : QColor("#6fd3ff"),2));
+            painter.drawRoundedRect(QRectF(20,2,56,56),6,6);
+            const auto item=items.value(pressSlot);
+            const auto sprite=icon("Item",item.value("type").toInt());
+            if(!sprite.isNull()) {
+                const int frames=qBound(1,item.value("frames").toInt(1),sprite.height());
+                const QRect source(0,0,sprite.width(),sprite.height()/frames);
+                QRect dest(QPoint(),source.size().scaled(QSize(44,44),Qt::KeepAspectRatio));
+                dest.moveCenter(QPoint(48,30));
+                painter.drawImage(dest,sprite,source);
+            }
+            if(!caption.isEmpty()) {
+                QFont font=painter.font(); font.setBold(true); painter.setFont(font);
+                const QRect band(0,62,96,28);
+                painter.setBrush(QColor(16,21,26,220)); painter.setPen(Qt::NoPen);
+                painter.drawRoundedRect(band.adjusted(4,0,-4,0),6,6);
+                painter.setPen(QColor("#6fd3ff"));
+                painter.drawText(band,Qt::AlignCenter,caption);
+            }
+            painter.end();
+            ghost->setPixmap(picture);
+            ghost->resize(picture.size());
+        }
+        // Above the finger, so the finger does not cover it.
+        const QPoint at=top->mapFromGlobal(global.toPoint());
+        ghost->move(at-QPoint(48,110));
+        ghost->show(); ghost->raise();
+    }
+    void endDrag() {
+        dragging=false; pressSlot=-1; dropSlot=-1; dropTab.clear();
+        if(ghost) { ghost->deleteLater(); ghost=nullptr; }
+        if(onTabHover) onTabHover({});
+        updateActions(); update();
+    }
     void updateActions() {
         const bool moving=moveFrom>=0;
         details->setVisible(!moving && items.contains(inspected));
@@ -592,11 +687,40 @@ private:
         }
     }
 protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        if(e->button()!=Qt::LeftButton) return;
+        pressSlot=moveFrom<0 ? slotAtPoint(e->position()) : -1;
+        pressPos=e->position();
+        e->accept();
+    }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if(pressSlot<0 || !(e->buttons()&Qt::LeftButton)) return;
+        if(!dragging) {
+            if(QLineF(e->position(),pressPos).length()<14 || !canDrag(pressSlot)) return;
+            dragging=true; inspected=pressSlot; trashConfirm=-1;
+            updateActions();
+        }
+        const int slot=slotAtPoint(e->position());
+        dropSlot=canDropOn(slot) ? slot : -1;
+        const QString tab=dropSlot<0 && tabAt ? tabAt(e->globalPosition()) : QString();
+        dropTab=tabAction(tab,false).isEmpty() ? QString() : tab;
+        if(onTabHover) onTabHover(dropTab);
+        showGhost(e->globalPosition());
+        update(); e->accept();
+    }
     void mouseReleaseEvent(QMouseEvent *e) override {
+        if(e->button()!=Qt::LeftButton) return;
+        if(dragging) {
+            const int from=pressSlot, to=dropSlot;
+            if(to>=0 && onMove) { onMove(from,to,items.value(from).value("type").toInt(),items.value(to).value("type").toInt()); inspected=to; }
+            else if(!dropTab.isEmpty()) tabAction(dropTab,true);
+            endDrag(); e->accept();
+            return;
+        }
+        pressSlot=-1;
         const auto area=slotArea();
-        if(e->button()!=Qt::LeftButton || !area.contains(e->position().toPoint())) return;
-        const auto pos=e->position()-area.topLeft();
-        const int slot=slotAt(int(pos.y()*rows()/area.height()),int(pos.x()*columns()/area.width()));
+        if(!area.contains(e->position().toPoint())) return;
+        const int slot=slotAtPoint(e->position());
         if(moveFrom>=0) {
             if(slot==moveFrom) cancelMove();
             else if(movable(slot)) {
@@ -637,8 +761,9 @@ protected:
                 const auto item=items.value(slot);
                 const auto rarity=rarityColor(item.value("rare").toInt());
                 p.setBrush(slot==selected ? QColor("#36564b") : row==0&&inv() ? QColor("#293641") : QColor("#202a31"));
-                p.setPen(QPen(slot==moveFrom ? QColor("#6fd3ff") : slot==inspected ? QColor("#f3de87") :
-                    item.isEmpty() ? QColor("#37454b") : rarity,slot==moveFrom ? 3 : slot==inspected ? 2 : 1));
+                const bool source=slot==moveFrom || (dragging && slot==pressSlot), target=dragging && slot==dropSlot;
+                p.setPen(QPen(source||target ? QColor("#6fd3ff") : slot==inspected ? QColor("#f3de87") :
+                    item.isEmpty() ? QColor("#37454b") : rarity,source||target ? 3 : slot==inspected ? 2 : 1));
                 p.drawRoundedRect(cell,4,4);
                 if(item.isEmpty() && slot==TrashSlot && trashControl) {
                     p.setPen(QColor("#5d6d74"));
@@ -681,6 +806,7 @@ protected:
         p.setPen(item.isEmpty() ? QColor("#a7bac1") : rarityColor(item.value("rare").toInt()));
         QString detail=inspected<0 ? "Tap a slot to inspect" : label(inspected);
         if(moveFrom>=0) detail="Move "+item.value("name").toString()+" · tap a destination slot";
+        else if(dragging) detail="Drag "+item.value("name").toString()+(inv() ? " · drop on a slot or a tab" : " · drop on the Inventory tab");
         else if(!item.isEmpty()) {
             detail+=" · "+item.value("name").toString();
             if(item.value("stack").toInt()>1) detail+=QString(" ×%1").arg(item.value("stack").toInt());
@@ -701,6 +827,16 @@ public:
     std::function<void(int,int)> onStore, onTake;
     std::function<void()> onSort;
     std::function<void(int)> onVisibility;
+    // The panel names the tab under a global point ("inventory", "equipment",
+    // "chest", "sell" or empty) and highlights it while an item hovers over it.
+    std::function<QString(QPointF)> tabAt;
+    std::function<void(const QString&)> onTabHover;
+    QPointF slotCenterForTest(int slot) const {
+        const auto area=slotArea();
+        for(int row=0; row<rows(); ++row) for(int col=0; col<columns(); ++col) if(slotAt(row,col)==slot)
+            return QPointF(area.x()+(col+0.5)*area.width()/columns(),area.y()+(row+0.5)*area.height()/rows());
+        return {};
+    }
     ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {
         details=new QPushButton("Details",this);
         hold=new QPushButton("Hold item",this);
@@ -829,10 +965,11 @@ public:
         items=std::move(next); selected=activeSlot;
         // Abandon a pending move if the picked item left its slot in the game.
         if(moveFrom>=0 && items.value(moveFrom).value("type").toInt()!=moveType) cancelMove();
+        if(dragging && !items.contains(pressSlot)) endDrag();
         updateActions();
         update();
     }
-    void reset() { inspected=-1; trashConfirm=-1; cancelMove(); setItems({}); updateActions(); update(); }
+    void reset() { inspected=-1; trashConfirm=-1; cancelMove(); if(dragging) endDrag(); pressSlot=-1; setItems({}); updateActions(); update(); }
 };
 
 // With a touch scroller, the finger that lands to start a scroll also presses
@@ -1709,6 +1846,25 @@ class Panel : public QWidget {
         inventory->setStoreControl(openChest!=-1 || shopIndex>0);
         inventory->setStoreText(shopIndex>0 && openChest==-1 ? "Sell" : "Store");
     }
+    // Tabs accept dragged items: Equipment equips, Chest stores into the open chest,
+    // Nearby sells to the open shop, Inventory unequips or takes.
+    QString dropTabAt(QPointF global) const {
+        auto *bar=tabs->tabBar();
+        const QPoint at=bar->mapFromGlobal(global.toPoint());
+        if(!bar->rect().contains(at)) return {};
+        const QString name=bar->tabText(bar->tabAt(at));
+        if(name=="Inventory") return "inventory";
+        if(name=="Equipment") return "equipment";
+        if(name=="Chest" && openChest!=-1) return "chest";
+        if(name=="Nearby" && shopIndex>0 && openChest==-1) return "sell";
+        return {};
+    }
+    void highlightDropTab(const QString &tab) {
+        auto *bar=tabs->tabBar();
+        const QHash<QString,QString> names{{"inventory","Inventory"},{"equipment","Equipment"},{"chest","Chest"},{"sell","Nearby"}};
+        for(int i=0;i<bar->count();++i)
+            bar->setTabTextColor(i,!tab.isEmpty() && bar->tabText(i)==names.value(tab) ? QColor("#6fd3ff") : QColor());
+    }
     void storeOrSell(int slot, int type) {
         if(shopIndex>0 && openChest==-1) sendInventoryRequest({{"kind","shop_sell"},{"slot",slot},{"type",type}});
         else chestRequest("chest_store",{{"slot",slot},{"type",type}});
@@ -2439,6 +2595,10 @@ public:
         chestGrid->onDetails=inspectSlot;
         inventory->onStore=[this](int slot,int type){storeOrSell(slot,type);};
         chestGrid->onTake=[this](int slot,int type){chestRequest("chest_take",{{"slot",slot},{"type",type}});};
+        for(auto *grid:{inventory,gear,chestGrid}) {
+            grid->tabAt=[this](QPointF global){return dropTabAt(global);};
+            grid->onTabHover=[this](const QString &tab){highlightDropTab(tab);};
+        }
         chestPage=new QWidget;
         auto *chestLayout=new QVBoxLayout(chestPage);
         chestLayout->setContentsMargins(0,0,0,0); chestLayout->setSpacing(4);
@@ -2809,6 +2969,37 @@ int main(int argc, char **argv)
         mouse(QEvent::MouseButtonPress,row,Qt::LeftButton);
         mouse(QEvent::MouseButtonRelease,row,Qt::NoButton);
         if(list.currentRow()!=1 || clicked!=1) return 14;
+        // Drag and drop in the inventory grid.
+        ItemGrid grid(false,[](const QString&,int){return QImage();});
+        grid.resize(720,360); grid.show();
+        grid.setInventoryControl(true); grid.setEquipControl(true);
+        grid.setItems(QJsonArray{QJsonObject{{"slot",0},{"type",1},{"stack",1},{"name","Pick"}},
+                                 QJsonObject{{"slot",3},{"type",2},{"stack",1},{"name","Claws"},{"equip",true}}});
+        const auto drag=[&](QPointF from,QPointF to){
+            const auto send=[&](QEvent::Type type,QPointF at,Qt::MouseButton button,Qt::MouseButtons buttons){
+                QMouseEvent event(type,at,grid.mapToGlobal(at),button,buttons,Qt::NoModifier);
+                QCoreApplication::sendEvent(&grid,&event);
+            };
+            send(QEvent::MouseButtonPress,from,Qt::LeftButton,Qt::LeftButton);
+            send(QEvent::MouseMove,(from+to)/2,Qt::NoButton,Qt::LeftButton);
+            send(QEvent::MouseMove,to,Qt::NoButton,Qt::LeftButton);
+            send(QEvent::MouseButtonRelease,to,Qt::LeftButton,Qt::NoButton);
+        };
+        QList<int> moved; QString equipped;
+        grid.onMove=[&](int from,int to,int,int){moved={from,to};};
+        grid.onEquip=[&](const QString &container,int slot,int){equipped=QString("%1:%2").arg(container).arg(slot);};
+        drag(grid.slotCenterForTest(0),grid.slotCenterForTest(15));
+        if(moved!=QList<int>{0,15}) return 15;
+        // Dropping on the Equipment tab equips, but only items the game would equip.
+        grid.tabAt=[](QPointF){return QString("equipment");};
+        drag(grid.slotCenterForTest(0),QPointF(360,-40));
+        if(!equipped.isEmpty()) return 16;
+        drag(grid.slotCenterForTest(3),QPointF(360,-40));
+        if(equipped!="inventory:3") return 17;
+        // A short wobble is a tap, not a drag.
+        moved.clear();
+        drag(grid.slotCenterForTest(0),grid.slotCenterForTest(0)+QPointF(5,0));
+        if(!moved.isEmpty()) return 18;
         return 0;
     }
     bool ok;

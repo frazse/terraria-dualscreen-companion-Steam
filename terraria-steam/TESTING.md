@@ -21,10 +21,10 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [x] **Check room here:** (verified on Thor) inside a valid house the panel says the housing is suitable and the game outlines the room; in a bad spot it says what is missing.
 - [x] **Move in / Move out:** (verified on Thor) move a homeless NPC into the room you stand in; then Move out makes them homeless again.
 - [x] **Nearby → Talk:** (verified on Thor) walk up to an NPC; the Nearby tab appears; Talk opens the conversation in the game and on the panel.
-- [ ] **Conversation buttons:** the panel shows the same buttons as the game (Shop, Happiness, Close …); the Nurse's Heal shows its price; buttons work.
-- [ ] **Talking in the game:** right-clicking an NPC in the game switches the panel to the Nearby tab.
-- [ ] **Shop:** Shop lists the stock with prices and your money; Buy 1 puts the item in the inventory, not the cursor; holding Buy 1 repeats; not enough money is reported.
-- [ ] **Sell:** with a shop open, Inventory shows Sell instead of Trash; selling pays you and the item can be bought back from the shop.
+- [x] **Conversation buttons:** (verified on Thor) the panel shows the same buttons as the game (Shop, Happiness, Close …); the Nurse's Heal shows its price; buttons work.
+- [x] **Talking in the game:** (verified on Thor) right-clicking an NPC in the game switches the panel to the Nearby tab.
+- [x] **Shop:** (verified on Thor) Shop lists the stock with prices and your money; Buy 1 puts the item in the inventory, not the cursor; holding Buy 1 repeats; not enough money is reported.
+- [x] **Sell:** (verified on Thor) with a shop open, Inventory shows Sell instead of Trash; selling pays you and the item can be bought back from the shop.
 - [x] **Chat log:** (verified on Thor, Linux client under FEX) the Chat tab shows recent chat lines in the game's colours, such as NPC arrivals; item links show the item name.
 - [x] **Send chat:** (verified on Thor, Linux client under FEX) type with the panel keyboard (Shift capitalises one letter) and Send; the message appears in the game's chat. Try `/roll`.
 - [x] **Emotes:** (verified on Thor) Emotes shows the groups; boss emotes appear only for bosses you have beaten; tapping one shows the bubble over your character.
@@ -34,6 +34,8 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [x] **Details text:** (verified on Thor) after a Recipes page, an item's Details text is plain, with no link underlining.
 - [x] **Touch scrolling:** (verified on Thor) drag a list (People, Nearby, Shop, Recipes, Bestiary) with a finger; the row you started on is not selected and the list stays where you left it. A tap still selects, and tapping a flicking list only stops it.
 - [ ] **Map fills its box:** Follow and zoomed views fill the whole map box with no bars at the sides; panning, pinch zoom and waypoints still land where you touch. The full-world view keeps the world's shape.
+- [ ] **Drag to move:** drag an inventory item onto another slot (empty, another item, a matching stack, the trash slot); it moves, swaps or combines like **Move**. A short tap still just selects.
+- [ ] **Drag onto tabs:** drag an accessory onto the Equipment tab to equip it, an equipped item onto the Inventory tab to unequip it. With a chest open, drag onto Chest to store and from the Chest tab's grid onto Inventory to take. With a shop open, drag onto Nearby to sell. The caption above your finger matches what happens.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)
