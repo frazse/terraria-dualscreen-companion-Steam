@@ -70,6 +70,18 @@ With the same option, opening a chest, Piggy Bank, Safe, Defender's Forge or Voi
 
 With the same option, a **Craft** tab lists the recipes you can make now and how many times. It uses the game's own recipe checks for materials, nearby crafting stations, liquids and biomes. It includes the open container, and nearby chests when the game's craft-from-nearby-chests setting is on. Select a recipe and tap **Craft 1**, **Craft 10** or **Craft all**. The bridge calls the game's crafting routine in quick-craft mode, so results go straight to the inventory. If the inventory has no room, the remainder stays on the cursor and the status line says so. The list is scanned only while the Craft tab is open, refreshes every two seconds and shows at most 400 recipes. **Details** shows the selected recipe's ingredients with the amounts you own, including recipe groups such as "Any Wood". It also shows the required crafting stations and the result's description. **Keys** opens an on-screen keypad for **Search recipes**. Filtering happens on the panel, and the panel never takes keyboard focus from the game. Crafting, recipe Details and keypad search were verified on the CachyOS Linux client.
 
+### Sort, favourite, split, drop and use
+
+With the same option, **Sort** appears under the inventory grid while no item is selected. It runs the game's own inventory sort, which leaves the hotbar, coins, ammo and favourites in place. The Chest tab gets a **Sort** button that runs the game's container sort. The item **Details** page for an inventory slot has an action row:
+
+- **Favourite** / **Unfavourite** toggles the game's favourite mark.
+- **Split** moves half the stack into the first empty backpack slot, or the hotbar if the backpack is full.
+- **Drop** throws the item into the world like the game's throw key. It needs a second tap within three seconds, and favourites cannot be dropped.
+- **Drink** appears for healing and mana potions. It runs the game's quick heal or quick mana, but only when the game would pick this exact potion; otherwise the status line says a different potion would be used first. Potion sickness, full life and full mana are reported.
+- **Use** appears for buff potions and runs the game's quick-buff check and buff routine for that item.
+
+Boss summons and other items that need the game's use animation are not usable from the panel.
+
 ## Map waypoints
 
 The Map tab can mark up to 30 waypoints per world. Waypoints need no launch option and do not change the game or the save. **Mark here** drops one at the player's position. To place one anywhere on the map, tap **Mark** and then tap the map. Tap a waypoint to select it. The line under the map shows how far it is from the player in tiles, for example "W2 379 east, 81 up". Waypoints outside the current view appear as arrows on the edge of the map. **Delete** removes the selected waypoint. Waypoints are stored in `~/.local/share/terrariads-panel/waypoints.json`, keyed by the world's unique ID, so worlds with the same name stay separate. Marking, distances, deleting and keeping waypoints across a restart were verified on the CachyOS Linux client.
@@ -100,7 +112,17 @@ ctest --test-dir build --output-on-failure
 dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 ```
 
-Roadmap: measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Verify the new Details screen on Thor and expand coverage of game tooltip formatting and player-adjusted stats. Refine touchscreen layout and gestures after Thor testing. Verify the inventory, equipment, trash, chest, crafting, waypoint and HUD hiding controls on Proton and Thor.
+Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
+
+1. Top bar: info accessory readings (watch, depth meter, compass and others) with a full list, a hearts and stars view, and pause.
+2. Map: town NPC heads, boss icons with health, and long-press block names.
+3. Equipment: accessory, armour and wing visibility toggles, pet and light toggles, loadout switching, and ending buffs from the buff row.
+4. Crafting: a Guide lookup of what makes and uses an item, banner claiming, and hold-to-repeat crafting.
+5. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
+6. Chat with an on-screen keyboard, emotes, and the bestiary.
+7. Inventory drag and drop, edge gestures and reforge percentages in the item window.
+8. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
+9. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 

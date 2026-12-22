@@ -354,8 +354,8 @@ class ItemGrid : public QWidget {
     int chestSize=0;
     bool inv() const { return !equipment && !chest; }
     int selected=-1, inspected=-1, moveFrom=-1, moveType=0, trashConfirm=-1;
-    QPushButton *details, *hold, *move, *equip, *trash, *store;
-    bool hotbarControl=false, inventoryControl=false, equipControl=false, trashControl=false, storeControl=false;
+    QPushButton *details, *hold, *move, *equip, *trash, *store, *sort;
+    bool hotbarControl=false, inventoryControl=false, equipControl=false, trashControl=false, storeControl=false, sortControl=false;
     static constexpr int TrashSlot=59;
     QHash<int,QJsonObject> items;
     std::function<QImage(const QString&,int)> icon;
@@ -427,8 +427,10 @@ private:
         trash->setText(trashConfirm>=0 ? "Replace trash" : "Trash");
         trash->setVisible(!moving && trashControl && !storeControl && inv() && inspected>=0 && inspected<58 &&
             items.contains(inspected) && !favorite);
+        // The game's own inventory sort; shown while no item is selected.
+        sort->setVisible(!moving && sortControl && inv() && !items.contains(inspected));
         int right=width()-4;
-        for(auto *button:{details,hold,move,equip,trash,store}) {
+        for(auto *button:{details,hold,move,equip,trash,store,sort}) {
             if(button->isHidden()) continue;
             const int w=qMax(64,button->sizeHint().width());
             button->setGeometry(right-w,height()-34,w,30);
@@ -526,7 +528,7 @@ protected:
             if(item.value("favorite").toBool()) detail+=" ★";
         }
         int available=width()-12;
-        for(auto *button:{details,hold,move,equip,trash,store}) if(!button->isHidden()) available=qMin(available,button->x()-12);
+        for(auto *button:{details,hold,move,equip,trash,store,sort}) if(!button->isHidden()) available=qMin(available,button->x()-12);
         available=qMax(0,available);
         p.drawText(QRect(6,height()-34,available,30),Qt::AlignVCenter,
             fontMetrics().elidedText(detail,Qt::ElideRight,available));
@@ -538,6 +540,7 @@ public:
     std::function<void(const QString&,int,int)> onEquip;
     std::function<void(int,int,int)> onTrash;
     std::function<void(int,int)> onStore, onTake;
+    std::function<void()> onSort;
     ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {
         details=new QPushButton("Details",this);
         hold=new QPushButton("Hold item",this);
@@ -545,7 +548,9 @@ public:
         equip=new QPushButton(equipment ? "Unequip" : "Equip",this);
         trash=new QPushButton("Trash",this);
         store=new QPushButton("Store",this);
-        details->hide(); hold->hide(); move->hide(); equip->hide(); trash->hide(); store->hide();
+        sort=new QPushButton("Sort",this);
+        details->hide(); hold->hide(); move->hide(); equip->hide(); trash->hide(); store->hide(); sort->hide();
+        connect(sort,&QPushButton::clicked,this,[this]{ if(sortControl && onSort) onSort(); });
         connect(store,&QPushButton::clicked,this,[this]{
             const auto item=items.value(inspected);
             if(storeControl && !item.isEmpty() && inspected<58 && onStore) onStore(inspected,item.value("type").toInt());
@@ -606,6 +611,11 @@ public:
         if(chestSize==size) return;
         chestSize=size;
         if(inspected>=size) inspected=-1;
+        updateActions(); update();
+    }
+    void setSortControl(bool value) {
+        if(sortControl==value) return;
+        sortControl=value;
         updateActions(); update();
     }
     void setStoreControl(bool value) {
@@ -670,6 +680,7 @@ class Panel : public QWidget {
     ItemGrid *chestGrid=nullptr;
     QTabWidget *tabs=nullptr;
     QWidget *chestPage=nullptr;
+    QPushButton *chestSort=nullptr;
     QLabel *chestTitle=nullptr;
     int openChest=-1, chestSize=0;
     QWidget *craftPage=nullptr;
@@ -824,6 +835,31 @@ class Panel : public QWidget {
     QWidget *detailsPage=nullptr;
     QTextBrowser *detailText=nullptr;
     int inspectionRequest=0;
+    QSet<QString> itemActions;
+    // The inventory item the details page shows; actions there apply only to it.
+    QWidget *itemActionRow=nullptr;
+    QPushButton *favoriteButton=nullptr, *splitButton=nullptr, *dropButton=nullptr, *useButton=nullptr;
+    int actionSlot=-1, actionType=0, actionStack=0;
+    bool actionFavorite=false, dropArmed=false;
+    QString actionUse;
+    void updateItemActionRow() {
+        if(!itemActionRow) return;
+        const bool item=actionSlot>=0 && actionSlot<58;
+        favoriteButton->setVisible(item && itemActions.contains("favorite"));
+        favoriteButton->setText(actionFavorite ? "Unfavourite" : "Favourite");
+        splitButton->setVisible(item && itemActions.contains("split") && actionStack>=2);
+        dropButton->setVisible(item && itemActions.contains("drop") && !actionFavorite);
+        dropButton->setText(dropArmed ? "Tap again to drop" : "Drop");
+        useButton->setVisible(item && !actionUse.isEmpty());
+        useButton->setText(actionUse=="buff" ? "Use" : "Drink");
+        itemActionRow->setVisible(!favoriteButton->isHidden() || !splitButton->isHidden() ||
+            !dropButton->isHidden() || !useButton->isHidden());
+    }
+    void itemAction(const QString &action) {
+        if(actionSlot<0) return;
+        sendInventoryRequest({{"kind","item_action"},{"action",action},{"slot",actionSlot},{"type",actionType}});
+        detailsPage->hide();
+    }
     // Opens the shared details overlay with a placeholder until the bridge answers.
     int openDetails(const QString &heading, const QString &loading) {
         if(!detailsPage) {
@@ -833,12 +869,34 @@ class Panel : public QWidget {
             detailText->setOpenLinks(false);
             QScroller::grabGesture(detailText->viewport(),QScroller::TouchGesture);
             layout->addWidget(detailText,1);
+            itemActionRow=new QWidget;
+            auto *actions=new QHBoxLayout(itemActionRow);
+            actions->setContentsMargins(0,0,0,0);
+            favoriteButton=new QPushButton("Favourite"); splitButton=new QPushButton("Split");
+            dropButton=new QPushButton("Drop"); useButton=new QPushButton("Use");
+            for(auto *button:{useButton,favoriteButton,splitButton,dropButton}) {
+                button->setMinimumHeight(36); actions->addWidget(button);
+            }
+            connect(favoriteButton,&QPushButton::clicked,this,[this]{itemAction("favorite");});
+            connect(splitButton,&QPushButton::clicked,this,[this]{itemAction("split");});
+            connect(useButton,&QPushButton::clicked,this,[this]{itemAction("use");});
+            // Dropping throws the item into the world, so it needs a second tap.
+            connect(dropButton,&QPushButton::clicked,this,[this]{
+                if(dropArmed) { dropArmed=false; itemAction("drop"); return; }
+                dropArmed=true; updateItemActionRow();
+                const int armedSlot=actionSlot;
+                QTimer::singleShot(3000,this,[this,armedSlot]{
+                    if(dropArmed && actionSlot==armedSlot) { dropArmed=false; updateItemActionRow(); }
+                });
+            });
+            layout->addWidget(itemActionRow);
             auto *close=new QPushButton("Back to slots");
             close->setMinimumHeight(36);
             layout->addWidget(close);
             connect(close,&QPushButton::clicked,detailsPage,&QWidget::hide);
         }
         detailText->setPlainText(heading+"\n\n"+loading);
+        actionSlot=-1; actionUse.clear(); dropArmed=false; updateItemActionRow();
         detailsPage->setGeometry(rect());
         detailsPage->raise();
         detailsPage->show();
@@ -859,6 +917,11 @@ class Panel : public QWidget {
             {"requestId",id},{"container",container},{"slot",item.value("slot")},
             {"type",item.value("type")},{"name",name}};
         socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+        if(container=="inventory") {
+            actionSlot=item.value("slot").toInt(-1); actionType=item.value("type").toInt();
+            actionStack=item.value("stack").toInt(); actionFavorite=item.value("favorite").toBool();
+            updateItemActionRow();
+        }
     }
     void inspectRecipe() {
         auto *row=recipeList->currentItem();
@@ -910,7 +973,10 @@ class Panel : public QWidget {
         QStringList sections{detailText->property("itemHeading").toString()};
         if(obj.value("changed").toBool()) {
             sections.append("The item in this slot changed. Go back and select it again.");
+            actionSlot=-1; updateItemActionRow();
         } else {
+            actionUse=itemActions.contains("use") ? obj.value("useKind").toString() : QString();
+            updateItemActionRow();
             QStringList stats;
             const auto add=[&](const char *key,const QString &label) {
                 if(const int value=obj.value(key).toInt(); value>0) stats.append(label.arg(value));
@@ -973,10 +1039,19 @@ class Panel : public QWidget {
                 : action=="store" ? "Stored in "+containerName(openChest,chestName)
                 : action=="loot" ? "Looted all" : action=="deposit" ? "Deposited all"
                 : action=="stack" ? "Quick stacked" : action=="restock" ? "Restocked"
+                : action=="sort" || action=="chest_sort" ? "Sorted" : action=="favorite" ? "Favourite changed"
+                : action=="split" ? "Stack split" : action=="drop" ? "Dropped" : action=="use" ? "Used"
                 : action=="craft" ? (obj.value("onCursor").toBool() ? "Crafted; no room, the item is on the cursor" : "Crafted")
                 : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
-            : reason=="full" ? "No room in the inventory"
-            : reason=="favorite" ? (action=="trash" ? "Favorited items cannot be trashed" : "Favorited items stay in place")
+            : reason=="full" ? (action=="split" ? "No empty slot for the split stack" : "No room in the inventory")
+            : reason=="otherheal" ? "Quick heal would use a different potion first"
+            : reason=="othermana" ? "Quick mana would use a different potion first"
+            : reason=="cooldown" ? "Potion sickness: wait before drinking another"
+            : reason=="fulllife" ? "Life is already full" : reason=="fullmana" ? "Mana is already full"
+            : reason=="buffsfull" ? "No room for another buff"
+            : reason=="rules" && action=="use" ? "Terraria cannot use that item now"
+            : reason=="single" ? "A single item cannot be split"
+            : reason=="favorite" ? (action=="trash" ? "Favorited items cannot be trashed" : action=="drop" ? "Favorited items cannot be dropped" : "Favorited items stay in place")
             : reason=="closed" ? "The container is closed"
             : reason=="missing" ? "Missing materials or crafting station"
             : reason=="chestfull" ? "The container is full"
@@ -1083,6 +1158,14 @@ class Panel : public QWidget {
         const bool equipControl=obj.value("equipControl").toBool();
         inventory->setEquipControl(equipControl); gear->setEquipControl(equipControl);
         inventory->setTrashControl(obj.value("trashControl").toBool());
+        QSet<QString> actions;
+        for(const auto value:obj.value("itemActions").toArray()) actions.insert(value.toString());
+        if(actions!=itemActions) {
+            itemActions=actions;
+            inventory->setSortControl(actions.contains("sort"));
+            chestSort->setVisible(actions.contains("chest_sort"));
+            updateItemActionRow();
+        }
         const bool showFeedback=actionFeedbackAge.isValid() && actionFeedbackAge.elapsed()<2000;
         QStringList controls;
         if(hotbarControl) controls<<"hotbar";
@@ -1187,6 +1270,7 @@ public:
         const auto equipSlot=[this](const QString &container,int slot,int type){equipItem(container,slot,type);};
         inventory->onEquip=equipSlot; gear->onEquip=equipSlot;
         inventory->onTrash=[this](int slot,int type,int trashType){trashItem(slot,type,trashType);};
+        inventory->onSort=[this]{sendInventoryRequest({{"kind","item_action"},{"action","sort"}});};
         chestGrid=new ItemGrid(false,load); chestGrid->setChestMode();
         chestGrid->onDetails=inspectSlot;
         inventory->onStore=[this](int slot,int type){chestRequest("chest_store",{{"slot",slot},{"type",type}});};
@@ -1206,6 +1290,10 @@ public:
             const QString name=action;
             connect(button,&QPushButton::clicked,this,[this,name]{chestRequest("chest_action",{{"action",name}});});
         }
+        chestSort=new QPushButton("Sort");
+        chestSort->setMinimumHeight(36); chestSort->hide();
+        chestButtons->addWidget(chestSort);
+        connect(chestSort,&QPushButton::clicked,this,[this]{chestRequest("item_action",{{"action","chest_sort"}});});
         chestLayout->addLayout(chestButtons);
         chestLayout->addWidget(chestGrid,1);
         map->onRequest=[this]{sendMapRequest();};
@@ -1365,6 +1453,7 @@ public:
                 awaitingHotbar=false; awaitingMove=false; actionFeedbackAge.invalidate();
                 inventory->setHotbarControl(false); inventory->setInventoryControl(false);
                 inventory->setEquipControl(false); gear->setEquipControl(false); inventory->setTrashControl(false);
+                itemActions.clear(); inventory->setSortControl(false); chestSort->hide();
                 setOpenChest(-1); chestGrid->setStoreControl(false);
                 craftControl=false; tabs->setTabVisible(tabs->indexOf(craftPage),false);
                 recipeList->clear(); shownRecipes={}; updateCraftButtons();

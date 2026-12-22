@@ -462,7 +462,8 @@ namespace TerrariaDSVanilla
                 healLife = Int(Read(item, "healLife")), healMana = Int(Read(item, "healMana")),
                 pick = Int(Read(item, "pick")), axe = Int(Read(item, "axe")) * 5, hammer = Int(Read(item, "hammer")),
                 accessory = Bool(Read(item, "accessory")), material = Bool(Read(item, "material")),
-                consumable = Bool(Read(item, "consumable")) });
+                consumable = Bool(Read(item, "consumable")),
+                useKind = container == "inventory" && index < CursorSlot ? UseKind(item) ?? "" : "" });
         }
 
         private static bool hotbarRequested;
@@ -549,6 +550,172 @@ namespace TerrariaDSVanilla
             else log("Trash control unavailable: Player.trashItem not found");
             log("Inventory control enabled" + (findRecipes == null ? " (no recipe refresh routine found)" : ""));
             ConfigureEquipment(game, itemType);
+            ConfigureItemActions(game, itemType);
+        }
+
+        // Item window actions, each through the game's own routine where one exists.
+        private static MethodInfo sortInventory, sortChest, dropItem, cloneItem, quickHeal, quickMana,
+            healPick, manaPick, buffCheck, buffUse, countBuffs, playSound, pendingActions;
+        private static FieldInfo favoritedField;
+        private static readonly List<string> itemActions = new List<string>();
+
+        private static void ConfigureItemActions(Assembly game, Type itemType)
+        {
+            var sorting = game.GetType("Terraria.UI.ItemSorting");
+            var playerType = game.GetType("Terraria.Player");
+            if (playerType == null) return;
+            MethodInfo Find(Type type, string name, params Type[] args) =>
+                type?.GetMethod(name, Flags, null, args, null);
+            sortInventory = Find(sorting, "SortInventory");
+            sortChest = Find(sorting, "SortChest");
+            if (sortInventory != null && sortInventory.IsStatic) itemActions.Add("sort");
+            if (sortChest != null && sortChest.IsStatic && chestControl) itemActions.Add("chest_sort");
+            var favorited = itemType.GetField("favorited", Flags);
+            if (favorited != null && favorited.FieldType == typeof(bool) && !favorited.IsStatic)
+            {
+                favoritedField = favorited;
+                itemActions.Add("favorite");
+            }
+            dropItem = Find(playerType, "DropSelectedItem", typeof(int), itemType.MakeByRefType());
+            if (dropItem != null) itemActions.Add("drop");
+            cloneItem = Find(itemType, "Clone");
+            if (cloneItem != null && cloneItem.ReturnType == itemType) itemActions.Add("split");
+            pendingActions = Find(main, "LocalPlayerHasPendingInventoryActions");
+            quickHeal = Find(playerType, "QuickHeal"); healPick = Find(playerType, "QuickHeal_GetItemToUse");
+            quickMana = Find(playerType, "QuickMana"); manaPick = Find(playerType, "QuickMana_GetItemToUse");
+            buffCheck = Find(playerType, "QuickBuff_ShouldUseItem", itemType, typeof(int).MakeByRefType());
+            buffUse = Find(playerType, "QuickBuff_UseItemForBuff", itemType, typeof(int));
+            countBuffs = Find(playerType, "CountBuffs");
+            var soundStyle = Member(itemType, "UseSound");
+            var styleType = (soundStyle as FieldInfo)?.FieldType ?? (soundStyle as PropertyInfo)?.PropertyType;
+            playSound = game.GetType("Terraria.Audio.SoundEngine")?.GetMethods(Flags).FirstOrDefault(m =>
+                m.Name == "PlaySound" && m.IsStatic && m.GetParameters().Length >= 2 &&
+                m.GetParameters()[0].ParameterType == styleType &&
+                m.GetParameters()[1].ParameterType.Name == "Vector2" &&
+                m.GetParameters().Skip(2).All(p => p.IsOptional));
+            if (pendingActions != null && quickHeal != null && healPick != null && quickMana != null && manaPick != null &&
+                buffCheck != null && buffUse != null && countBuffs != null) itemActions.Add("use");
+            log("Item actions: " + string.Join(", ", itemActions));
+        }
+
+        // What the panel's Use button would do with this item, or null.
+        private static string UseKind(object item)
+        {
+            if (!itemActions.Contains("use") || IsAir(item)) return null;
+            if (Bool(Read(item, "potion")) && Int(Read(item, "healLife")) > 0) return "heal";
+            if (Int(Read(item, "healMana")) > 0) return "mana";
+            if (Int(Read(item, "buffType")) > 0 && !Bool(Read(item, "summon"))) return "buff";
+            return null;
+        }
+
+        private static void ItemAction(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]);
+            string action = Str(request["action"]);
+            if (id <= 0 || !itemActions.Contains(action)) return;
+            var inventory = Read(player, "inventory") as Array;
+            string reason = InventoryBusy(player, inventory);
+            if (reason == null && action == "sort")
+            {
+                sortInventory.Invoke(null, null);
+                InventoryResult(id, action, null);
+                return;
+            }
+            if (reason == null && action == "chest_sort")
+            {
+                reason = ChestCheck(player, request, out _, out _);
+                if (reason == null) sortChest.Invoke(null, null);
+                InventoryResult(id, action, reason);
+                return;
+            }
+            int slot = Int(request["slot"]);
+            object item = null;
+            if (reason == null && (slot < 0 || slot >= CursorSlot)) reason = "slot";
+            if (reason == null)
+            {
+                item = inventory.GetValue(slot);
+                if (IsAir(item) || Int(Read(item, "type")) != Int(request["type"])) reason = "changed";
+            }
+            if (reason == null)
+            {
+                if (action == "favorite") favoritedField.SetValue(item, !Bool(favoritedField.GetValue(item)));
+                else if (action == "drop") reason = DropItem(player, inventory, slot, item);
+                else if (action == "split") reason = SplitItem(inventory, slot, item);
+                else reason = UseItem(player, item);
+            }
+            InventoryResult(id, action, reason);
+        }
+
+        private static string DropItem(object player, Array inventory, int slot, object item)
+        {
+            if (Bool(favoritedField?.GetValue(item))) return "favorite";
+            // The game's throw routine; it hands back the emptied slot through the ref argument.
+            var args = new object[] { slot, item };
+            dropItem.Invoke(player, args);
+            inventory.SetValue(args[1], slot);
+            return null;
+        }
+
+        // Half the stack goes to the first empty backpack slot, then the hotbar.
+        private static string SplitItem(Array inventory, int slot, object item)
+        {
+            int stack = Int(Read(item, "stack")), half = stack / 2;
+            if (half < 1) return "single";
+            int target = -1;
+            foreach (int i in Enumerable.Range(10, 40).Concat(Enumerable.Range(0, 10)))
+                if (IsAir(inventory.GetValue(i))) { target = i; break; }
+            if (target < 0) return "full";
+            var part = cloneItem.Invoke(item, null);
+            setStack(part, half);
+            if (favoritedField != null) favoritedField.SetValue(part, false);
+            setStack(item, stack - half);
+            inventory.SetValue(part, target);
+            return null;
+        }
+
+        private static string UseItem(object player, object item)
+        {
+            string kind = UseKind(item);
+            if (kind == null) return "rules";
+            if (Bool(pendingActions.Invoke(null, null)) || Bool(Read(player, "cursed")) || Bool(Read(player, "CCed")))
+                return "busy";
+            int before = Int(Read(item, "stack"));
+            if (kind == "heal" || kind == "mana")
+            {
+                // The game's quick heal / quick mana, only when it would pick this very item.
+                var pick = (kind == "heal" ? healPick : manaPick).Invoke(player, null);
+                if (!ReferenceEquals(pick, item)) return kind == "heal" ? "otherheal" : "othermana";
+                if (Int(Read(player, kind == "heal" ? "potionDelay" : "manaPotionDelay")) > 0) return "cooldown";
+                if (kind == "heal" && Int(Read(player, "statLife")) >= Int(Read(player, "statLifeMax2"))) return "fulllife";
+                if (kind == "mana" && Int(Read(player, "statMana")) >= Int(Read(player, "statManaMax2"))) return "fullmana";
+                (kind == "heal" ? quickHeal : quickMana).Invoke(player, null);
+            }
+            else
+            {
+                if (Int(countBuffs.Invoke(player, null)) >= BuffLimit(player)) return "buffsfull";
+                var args = new object[] { item, 0 };
+                if (!Bool(buffCheck.Invoke(player, args))) return "rules";
+                buffUse.Invoke(player, new[] { item, args[1] });
+                if (playSound != null)
+                {
+                    var sound = Read(item, "UseSound");
+                    if (sound != null)
+                    {
+                        var parameters = playSound.GetParameters();
+                        var call = new object[parameters.Length];
+                        call[0] = sound; call[1] = Read(player, "position");
+                        for (int i = 2; i < call.Length; i++) call[i] = parameters[i].DefaultValue;
+                        playSound.Invoke(null, call);
+                    }
+                }
+            }
+            return IsAir(item) || Int(Read(item, "stack")) != before ? null : "rules";
+        }
+
+        private static int BuffLimit(object player)
+        {
+            var limit = Read(player.GetType(), null, "maxBuffs");
+            return limit == null ? 44 : Int(limit);
         }
 
         private static MethodInfo swapEquip, canSwapEquip, getItem, itemSpace;
@@ -1181,6 +1348,7 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "chest_take") { TakeFromChest(player, obj); continue; }
                     if (Str(kind) == "chest_store") { StoreInChest(player, obj); continue; }
                     if (Str(kind) == "chest_action") { ChestAction(player, obj); continue; }
+                    if (Str(kind) == "item_action") { ItemAction(player, obj); continue; }
                     if (Str(kind) == "inventory_trash")
                     {
                         TrashInventoryItem(player, obj);
@@ -1571,7 +1739,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"worldId",WorldId()}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"itemActions",itemActions.ToArray()}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;
