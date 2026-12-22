@@ -851,7 +851,7 @@ class Panel : public QWidget {
         dropButton->setVisible(item && itemActions.contains("drop") && !actionFavorite);
         dropButton->setText(dropArmed ? "Tap again to drop" : "Drop");
         useButton->setVisible(item && !actionUse.isEmpty());
-        useButton->setText(actionUse=="buff" ? "Use" : "Drink");
+        useButton->setText(actionUse=="open" ? "Open" : actionUse=="buff" ? "Use" : "Drink");
         itemActionRow->setVisible(!favoriteButton->isHidden() || !splitButton->isHidden() ||
             !dropButton->isHidden() || !useButton->isHidden());
     }
@@ -1040,7 +1040,7 @@ class Panel : public QWidget {
                 : action=="loot" ? "Looted all" : action=="deposit" ? "Deposited all"
                 : action=="stack" ? "Quick stacked" : action=="restock" ? "Restocked"
                 : action=="sort" || action=="chest_sort" ? "Sorted" : action=="favorite" ? "Favourite changed"
-                : action=="split" ? "Stack split" : action=="drop" ? "Dropped" : action=="use" ? "Used"
+                : action=="split" ? "Stack split" : action=="drop" ? "Dropped" : action=="use" ? "Done"
                 : action=="craft" ? (obj.value("onCursor").toBool() ? "Crafted; no room, the item is on the cursor" : "Crafted")
                 : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
             : reason=="full" ? (action=="split" ? "No empty slot for the split stack" : "No room in the inventory")
@@ -1051,6 +1051,7 @@ class Panel : public QWidget {
             : reason=="buffsfull" ? "No room for another buff"
             : reason=="rules" && action=="use" ? "Terraria cannot use that item now"
             : reason=="single" ? "A single item cannot be split"
+            : reason=="locked" ? "Terraria could not open it (a lock box needs its key)"
             : reason=="favorite" ? (action=="trash" ? "Favorited items cannot be trashed" : action=="drop" ? "Favorited items cannot be dropped" : "Favorited items stay in place")
             : reason=="closed" ? "The container is closed"
             : reason=="missing" ? "Missing materials or crafting station"

@@ -557,6 +557,8 @@ namespace TerrariaDSVanilla
         private static MethodInfo sortInventory, sortChest, dropItem, cloneItem, quickHeal, quickMana,
             healPick, manaPick, buffCheck, buffUse, countBuffs, playSound, pendingActions;
         private static FieldInfo favoritedField;
+        private static MethodInfo openContainer;
+        private static bool[] openableBag;
         private static readonly List<string> itemActions = new List<string>();
 
         private static void ConfigureItemActions(Assembly game, Type itemType)
@@ -593,6 +595,12 @@ namespace TerrariaDSVanilla
                 m.GetParameters()[0].ParameterType == styleType &&
                 m.GetParameters()[1].ParameterType.Name == "Vector2" &&
                 m.GetParameters().Skip(2).All(p => p.IsOptional));
+            // The game's right-click on bags, crates and presents.
+            var slotType = game.GetType("Terraria.UI.ItemSlot");
+            var playerArg = playerType;
+            openContainer = Find(slotType, "TryOpenContainer", itemType.MakeArrayType(), typeof(int), typeof(int), playerArg);
+            openableBag = game.GetType("Terraria.ID.ItemID+Sets")?.GetField("OpenableBag", Flags)?.GetValue(null) as bool[];
+            if (openContainer == null || !openContainer.IsStatic) openableBag = null;
             if (pendingActions != null && quickHeal != null && healPick != null && quickMana != null && manaPick != null &&
                 buffCheck != null && buffUse != null && countBuffs != null) itemActions.Add("use");
             log("Item actions: " + string.Join(", ", itemActions));
@@ -602,6 +610,8 @@ namespace TerrariaDSVanilla
         private static string UseKind(object item)
         {
             if (!itemActions.Contains("use") || IsAir(item)) return null;
+            int type = Int(Read(item, "type"));
+            if (openableBag != null && type < openableBag.Length && openableBag[type]) return "open";
             if (Bool(Read(item, "potion")) && Int(Read(item, "healLife")) > 0) return "heal";
             if (Int(Read(item, "healMana")) > 0) return "mana";
             if (Int(Read(item, "buffType")) > 0 && !Bool(Read(item, "summon"))) return "buff";
@@ -641,7 +651,7 @@ namespace TerrariaDSVanilla
                 if (action == "favorite") favoritedField.SetValue(item, !Bool(favoritedField.GetValue(item)));
                 else if (action == "drop") reason = DropItem(player, inventory, slot, item);
                 else if (action == "split") reason = SplitItem(inventory, slot, item);
-                else reason = UseItem(player, item);
+                else reason = UseItem(player, inventory, slot, item);
             }
             InventoryResult(id, action, reason);
         }
@@ -673,13 +683,20 @@ namespace TerrariaDSVanilla
             return null;
         }
 
-        private static string UseItem(object player, object item)
+        private static string UseItem(object player, Array inventory, int slot, object item)
         {
             string kind = UseKind(item);
             if (kind == null) return "rules";
             if (Bool(pendingActions.Invoke(null, null)) || Bool(Read(player, "cursed")) || Bool(Read(player, "CCed")))
                 return "busy";
             int before = Int(Read(item, "stack"));
+            if (kind == "open")
+            {
+                // Lock boxes refuse without their key; the stack then stays unchanged.
+                openContainer.Invoke(null, new object[] { inventory, 0, slot, player });
+                var now = inventory.GetValue(slot);
+                return !ReferenceEquals(now, item) || IsAir(item) || Int(Read(item, "stack")) != before ? null : "locked";
+            }
             if (kind == "heal" || kind == "mana")
             {
                 // The game's quick heal / quick mana, only when it would pick this very item.
