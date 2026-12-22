@@ -80,7 +80,7 @@ With the same option, **Sort** appears under the inventory grid while no item is
 - **Drink** appears for healing and mana potions. It runs the game's quick heal or quick mana, but only when the game would pick this exact potion; otherwise the status line says a different potion would be used first. Potion sickness, full life and full mana are reported.
 - **Use** appears for buff potions and runs the game's quick-buff check and buff routine for that item.
 
-Boss summons and other items that need the game's use animation are not usable from the panel.
+Boss summons and other items that need the game's use animation are not usable from the panel. Sort, favourite, split, drop and use were verified on the CachyOS Linux client.
 
 ## Map waypoints
 
