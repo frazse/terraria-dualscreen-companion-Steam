@@ -89,7 +89,7 @@ These need no launch option. When info accessories are active (watch, weather ra
 
 Tap the health or mana bar to switch to the game's classic hearts and stars, including golden hearts above 400 life; tap the hearts to go back. The choice is remembered.
 
-**Pause** opens the game's in-game settings window, which pauses single-player like the Esc menu. It closes any open chest or NPC dialog, as the game does. **Resume** closes it again and restores the inventory to how it was. If the panel stops responding for five seconds, the bridge closes the window it opened.
+**Pause** opens the game's in-game settings window, which pauses single-player like the Esc menu. It closes any open chest or NPC dialog, as the game does. **Resume** closes it again and restores the inventory to how it was. If the panel stops responding for five seconds, the bridge closes the window it opened. Info readings, hearts and stars, and pause were verified on the CachyOS Linux client.
 
 ## Map waypoints
 
