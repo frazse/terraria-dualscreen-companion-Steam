@@ -99,6 +99,7 @@ With the same option, **Sort** appears under the inventory grid while no item is
 - **Drop** throws the item into the world like the game's throw key. It needs a second tap within three seconds, and favourites cannot be dropped.
 - **Drink** appears for healing and mana potions. It runs the game's quick heal or quick mana, but only when the game would pick this exact potion; otherwise the status line says a different potion would be used first. Potion sickness, full life and full mana are reported.
 - **Use** appears for buff potions and runs the game's quick-buff check and buff routine for that item.
+- **Use** also appears for permanent upgrades: Life Crystal, Mana Crystal, Life Fruit, Demon Heart, Torch God's Favor, Artisan Loaf, the Advanced Combat Techniques books, Peddler's Satchel and the shimmer upgrades (Aegis Crystal and the rest). It runs the game's own routine for that item and consumes one only when the game applies it. An upgrade at its limit, or one not yet allowed (Life Fruit before 400 life, Demon Heart outside Expert mode), is refused.
 - **Open** appears for bags, crates, herb bags, presents and lock boxes and runs the game's right-click open routine. A lock box without its key stays closed. Opening herb bags was verified on the CachyOS Linux client.
 
 Boss summons and other items that need the game's use animation are not usable from the panel. Sort, favourite, split, drop and use were verified on the CachyOS Linux client.

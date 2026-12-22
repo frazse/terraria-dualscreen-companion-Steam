@@ -568,6 +568,10 @@ namespace TerrariaDSVanilla
         private static MethodInfo openContainer;
         private static bool[] openableBag;
         private static readonly List<string> itemActions = new List<string>();
+        // Permanent upgrades (Life Crystal, Mana Crystal …) by item type: the game's own
+        // ItemCheck_Use* routine that applies each one during an item swing.
+        private static readonly Dictionary<int, MethodInfo> upgradeUses = new Dictionary<int, MethodInfo>();
+        private static FieldInfo itemAnimationField, itemTimeField, itemTimeMaxField;
 
         private static void ConfigureItemActions(Assembly game, Type itemType)
         {
@@ -609,6 +613,24 @@ namespace TerrariaDSVanilla
             openContainer = Find(slotType, "TryOpenContainer", itemType.MakeArrayType(), typeof(int), typeof(int), playerArg);
             openableBag = game.GetType("Terraria.ID.ItemID+Sets")?.GetField("OpenableBag", Flags)?.GetValue(null) as bool[];
             if (openContainer == null || !openContainer.IsStatic) openableBag = null;
+            itemAnimationField = playerType.GetField("itemAnimation", Flags);
+            itemTimeField = playerType.GetField("itemTime", Flags);
+            itemTimeMaxField = playerType.GetField("itemTimeMax", Flags);
+            if (itemAnimationField?.FieldType == typeof(int) && itemTimeField?.FieldType == typeof(int) &&
+                itemTimeMaxField?.FieldType == typeof(int))
+            {
+                var routines = new (string name, int[] types)[] {
+                    ("ItemCheck_UseLifeCrystal", new[] { 29 }), ("ItemCheck_UseManaCrystal", new[] { 109 }),
+                    ("ItemCheck_UseLifeFruit", new[] { 1291 }), ("ItemCheck_UseDemonHeart", new[] { 3335 }),
+                    ("ItemCheck_UseTorchGodsFavor", new[] { 5043 }), ("ItemCheck_UseArtisanLoaf", new[] { 5326 }),
+                    ("ItemCheck_UseCombatBook", new[] { 4382, 5336 }), ("ItemCheck_UsePeddlersSatchel", new[] { 5343 }),
+                    ("ItemCheck_UseShimmerPermanentItems", new[] { 5337, 5338, 5339, 5340, 5341, 5342 }) };
+                foreach (var (name, types) in routines)
+                {
+                    var routine = Find(playerType, name, itemType);
+                    if (routine != null && !routine.IsStatic) foreach (int type in types) upgradeUses[type] = routine;
+                }
+            }
             if (pendingActions != null && quickHeal != null && healPick != null && quickMana != null && manaPick != null &&
                 buffCheck != null && buffUse != null && countBuffs != null) itemActions.Add("use");
             log("Item actions: " + string.Join(", ", itemActions));
@@ -620,6 +642,7 @@ namespace TerrariaDSVanilla
             if (!itemActions.Contains("use") || IsAir(item)) return null;
             int type = Int(Read(item, "type"));
             if (openableBag != null && type < openableBag.Length && openableBag[type]) return "open";
+            if (upgradeUses.ContainsKey(type) && turnToAir != null && setStack != null) return "upgrade";
             if (Bool(Read(item, "potion")) && Int(Read(item, "healLife")) > 0) return "heal";
             if (Int(Read(item, "healMana")) > 0) return "mana";
             if (Int(Read(item, "buffType")) > 0 && !Bool(Read(item, "summon"))) return "buff";
@@ -705,6 +728,22 @@ namespace TerrariaDSVanilla
                 var now = inventory.GetValue(slot);
                 return !ReferenceEquals(now, item) || IsAir(item) || Int(Read(item, "stack")) != before ? null : "locked";
             }
+            if (kind == "upgrade")
+            {
+                // The game applies these only in the middle of a swing with no item time yet
+                // (InventoryBusy has already checked both are zero). Run the routine as in that
+                // frame; it starts item time exactly when it applied the upgrade.
+                itemAnimationField.SetValue(player, 1);
+                try { upgradeUses[Int(Read(item, "type"))].Invoke(player, new[] { item }); }
+                finally { itemAnimationField.SetValue(player, 0); }
+                bool applied = Int(itemTimeField.GetValue(player)) > 0;
+                itemTimeField.SetValue(player, 0); itemTimeMaxField.SetValue(player, 0);
+                if (!applied) return "maxed";
+                // The game consumes the item when its item time starts.
+                if (before > 1) setStack(item, before - 1); else turnToAir.Invoke(item, DefaultArguments(turnToAir));
+                PlayUseSound(player, item);
+                return null;
+            }
             if (kind == "heal" || kind == "mana")
             {
                 // The game's quick heal / quick mana, only when it would pick this very item.
@@ -721,20 +760,20 @@ namespace TerrariaDSVanilla
                 var args = new object[] { item, 0 };
                 if (!Bool(buffCheck.Invoke(player, args))) return "rules";
                 buffUse.Invoke(player, new[] { item, args[1] });
-                if (playSound != null)
-                {
-                    var sound = Read(item, "UseSound");
-                    if (sound != null)
-                    {
-                        var parameters = playSound.GetParameters();
-                        var call = new object[parameters.Length];
-                        call[0] = sound; call[1] = Read(player, "position");
-                        for (int i = 2; i < call.Length; i++) call[i] = parameters[i].DefaultValue;
-                        playSound.Invoke(null, call);
-                    }
-                }
+                PlayUseSound(player, item);
             }
             return IsAir(item) || Int(Read(item, "stack")) != before ? null : "rules";
+        }
+
+        private static void PlayUseSound(object player, object item)
+        {
+            var sound = playSound == null ? null : Read(item, "UseSound");
+            if (sound == null) return;
+            var parameters = playSound.GetParameters();
+            var call = new object[parameters.Length];
+            call[0] = sound; call[1] = Read(player, "position");
+            for (int i = 2; i < call.Length; i++) call[i] = parameters[i].DefaultValue;
+            playSound.Invoke(null, call);
         }
 
         private static int BuffLimit(object player)

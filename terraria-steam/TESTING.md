@@ -36,6 +36,8 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [ ] **Map fills its box:** Follow and zoomed views fill the whole map box with no bars at the sides; panning, pinch zoom and waypoints still land where you touch. The full-world view keeps the world's shape.
 - [ ] **Drag to move:** drag an inventory item onto another slot (empty, another item, a matching stack, the trash slot); it moves, swaps or combines like **Move**. A short tap still just selects.
 - [ ] **Drag onto tabs:** drag an accessory onto the Equipment tab to equip it, an equipped item onto the Inventory tab to unequip it. With a chest open, drag onto Chest to store and from the Chest tab's grid onto Inventory to take. With a shop open, drag onto Nearby to sell. The caption above your finger matches what happens.
+- [ ] **Drag caption:** while dragging, the caption sits above the item icon, well clear of the fingertip; near the tab bar it moves beside the finger.
+- [ ] **Permanent upgrades:** tap a Mana Crystal or Life Crystal, tap **Use**: max mana/life rises like using it in the game, one item is consumed, the sound plays. At the limit the panel says Terraria will not use it.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)

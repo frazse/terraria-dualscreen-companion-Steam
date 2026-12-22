@@ -604,7 +604,7 @@ private:
         }
         return {};
     }
-    void showGhost(QPointF global) {
+    void showGhost(QPointF local) {
         QWidget *top=window();
         const QString caption=dropSlot>=0 ? (items.contains(dropSlot) ? "Swap" : "Move") : tabAction(dropTab,false);
         if(!ghost) {
@@ -621,19 +621,19 @@ private:
             painter.setRenderHint(QPainter::Antialiasing);
             painter.setBrush(QColor(16,21,26,200));
             painter.setPen(QPen(caption.isEmpty() ? QColor("#5d6d74") : QColor("#6fd3ff"),2));
-            painter.drawRoundedRect(QRectF(20,2,56,56),6,6);
+            painter.drawRoundedRect(QRectF(20,34,56,56),6,6);
             const auto item=items.value(pressSlot);
             const auto sprite=icon("Item",item.value("type").toInt());
             if(!sprite.isNull()) {
                 const int frames=qBound(1,item.value("frames").toInt(1),sprite.height());
                 const QRect source(0,0,sprite.width(),sprite.height()/frames);
                 QRect dest(QPoint(),source.size().scaled(QSize(44,44),Qt::KeepAspectRatio));
-                dest.moveCenter(QPoint(48,30));
+                dest.moveCenter(QPoint(48,62));
                 painter.drawImage(dest,sprite,source);
             }
             if(!caption.isEmpty()) {
                 QFont font=painter.font(); font.setBold(true); painter.setFont(font);
-                const QRect band(0,62,96,28);
+                const QRect band(0,0,96,30);
                 painter.setBrush(QColor(16,21,26,220)); painter.setPen(Qt::NoPen);
                 painter.drawRoundedRect(band.adjusted(4,0,-4,0),6,6);
                 painter.setPen(QColor("#6fd3ff"));
@@ -643,9 +643,18 @@ private:
             ghost->setPixmap(picture);
             ghost->resize(picture.size());
         }
-        // Above the finger, so the finger does not cover it.
-        const QPoint at=top->mapFromGlobal(global.toPoint());
-        ghost->move(at-QPoint(48,110));
+        // Well above the fingertip, caption on top, so the finger does not cover it.
+        // Near the top edge (the tab bar) there is no room above, so go beside it.
+        const QPoint at=mapTo(top,local.toPoint());
+        const QSize size=ghost->size();
+        QPoint place(at.x()-size.width()/2,at.y()-70-size.height());
+        if(place.y()<0) {
+            place=QPoint(at.x()+60,at.y()-size.height()/2);
+            if(place.x()+size.width()>top->width()) place.setX(at.x()-60-size.width());
+        }
+        place.setX(qBound(0,place.x(),qMax(0,top->width()-size.width())));
+        place.setY(qBound(0,place.y(),qMax(0,top->height()-size.height())));
+        ghost->move(place);
         ghost->show(); ghost->raise();
     }
     void endDrag() {
@@ -705,7 +714,7 @@ protected:
         const QString tab=dropSlot<0 && tabAt ? tabAt(e->globalPosition()) : QString();
         dropTab=tabAction(tab,false).isEmpty() ? QString() : tab;
         if(onTabHover) onTabHover(dropTab);
-        showGhost(e->globalPosition());
+        showGhost(e->position());
         update(); e->accept();
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
@@ -1338,7 +1347,7 @@ class Panel : public QWidget {
         dropButton->setVisible(item && itemActions.contains("drop") && !actionFavorite);
         dropButton->setText(dropArmed ? "Tap again to drop" : "Drop");
         useButton->setVisible(item && !actionUse.isEmpty());
-        useButton->setText(actionUse=="open" ? "Open" : actionUse=="buff" ? "Use" : "Drink");
+        useButton->setText(actionUse=="open" ? "Open" : actionUse=="heal" || actionUse=="mana" ? "Drink" : "Use");
         itemActionRow->setVisible(!favoriteButton->isHidden() || !splitButton->isHidden() ||
             !dropButton->isHidden() || !useButton->isHidden());
     }
@@ -1619,6 +1628,7 @@ class Panel : public QWidget {
             : reason=="cooldown" ? "Potion sickness: wait before drinking another"
             : reason=="fulllife" ? "Life is already full" : reason=="fullmana" ? "Mana is already full"
             : reason=="buffsfull" ? "No room for another buff"
+            : reason=="maxed" ? "Terraria will not use that now (already used, or not yet unlocked)"
             : reason=="rules" && action=="use" ? "Terraria cannot use that item now"
             : reason=="rules" && action=="loadout" ? "Cannot switch loadouts right now"
             : reason=="rules" && action=="buff" ? "Terraria kept that buff"
