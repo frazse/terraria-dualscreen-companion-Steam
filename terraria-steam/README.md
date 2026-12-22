@@ -78,7 +78,7 @@ MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffil
 
 ## Experimental Linux Steam bridge
 
-The Steam Linux x86-64 Terraria depot runs through FEX on the Thor and directly on x86-64 desktop Linux. The bridge observes the game’s update loop through bundled Mono and shares the Proton bridge’s single-player telemetry for inventory, equipment, buffs, item details, vitals and the explored map. The original game files stay in place. The initial position probe was verified in a live world on CachyOS. The full telemetry bridge still needs live desktop and Thor verification.
+The Steam Linux x86-64 Terraria depot runs through FEX on the Thor and directly on x86-64 desktop Linux. The bridge observes the game’s update loop through bundled Mono and shares the Proton bridge’s single-player telemetry for inventory, equipment, buffs, item details, vitals and the explored map. The original game files stay in place. The initial position probe was verified in a live world on CachyOS. The live desktop test confirmed state and map packets, and touchscreen-style hotbar selection worked. Thor verification is pending.
 
 Install `run-client.sh`, `libterrariads-mono-probe.so`, `TerrariaDSLinuxProbe.dll` and `Newtonsoft.Json.dll` from the `Terraria-DS-Steam-linux-probe` CI artifact into `~/Games/Terraria-DS-Steam/linux-probe/` and its `launch.sh` into `~/Games/Terraria-DS-Steam/`. Run `chmod +x ~/Games/Terraria-DS-Steam/{launch.sh,linux-probe/run-client.sh}`.
 
@@ -88,7 +88,7 @@ On the Thor, select the Linux depot with the FEX compatibility tool and enable t
 TERRARIADS_LINUX=1 /var/home/armada/Games/Terraria-DS-Steam/launch.sh /usr/libexec/armada/armada-game-launch %command%
 ```
 
-On desktop, prefer the Linux depot and let the panel open as a regular window:
+On desktop, prefer the Linux depot. The companion opens as a regular window and uses X11 or XWayland when available to keep keyboard focus with the game while you click the panel:
 
 ```text
 TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 ~/Games/Terraria-DS-Steam/launch.sh %command%

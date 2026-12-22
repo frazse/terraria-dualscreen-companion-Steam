@@ -768,6 +768,7 @@ int main(int argc, char **argv)
     parser.addHelpOption();
     parser.addOption({"port", "UDP loopback port", "port"});
     parser.addOption({"fullscreen", "Fullscreen panel"});
+    parser.addOption({"no-focus", "Open without taking keyboard focus"});
     parser.addOption({"claim-bottom", "Claim Armada Gamescope secondary window"});
     parser.addOption({"self-test", "Test protocol decoding"});
     parser.process(app);
@@ -821,6 +822,10 @@ int main(int argc, char **argv)
     if (!ok || port < 1024 || port > 65535 || token.size() < 16) return 2;
     try {
         Panel panel(static_cast<quint16>(port), token);
+        if (parser.isSet("no-focus")) {
+            panel.setWindowFlag(Qt::WindowDoesNotAcceptFocus);
+            panel.setAttribute(Qt::WA_ShowWithoutActivating);
+        }
         if (parser.isSet("fullscreen")) panel.showFullScreen(); else panel.show();
         if (parser.isSet("claim-bottom") && QGuiApplication::platformName() == "xcb") {
             QTimer::singleShot(100, &panel, [&panel] {

@@ -13,13 +13,13 @@ if (( $# == 0 )); then echo "Usage: $0 <Steam command> [args...]" >&2; exit 2; f
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 panel="$here/bin/terrariads-panel"
 if [[ ! -x "$panel" ]]; then note "Terraria DS Steam panel missing; starting game normally."; exec "$@"; fi
-if ! command -v armada-run-bottom >/dev/null || [[ ! -r "${XDG_RUNTIME_DIR:-/run/user/$UID}/armada-bottom-env" ]]; then
-    if [[ "${TERRARIADS_DESKTOP:-0}" != 1 ]]; then
-        note "Armada bottom screen inactive; starting game normally."; exec "$@"
-    fi
+if [[ "${TERRARIADS_DESKTOP:-0}" == 1 ]]; then
     bottom=()
-else
+elif command -v armada-run-bottom >/dev/null && [[ -r "${XDG_RUNTIME_DIR:-/run/user/$UID}/armada-bottom-env" ]]; then
     bottom=(armada-run-bottom --defaults --)
+else
+    note "Armada bottom screen inactive; starting game normally."
+    exec "$@"
 fi
 linux_probe=
 if [[ "${TERRARIADS_LINUX:-0}" == 1 ]]; then
@@ -70,6 +70,10 @@ if (( ${#bottom[@]} )); then
     # An explicit wayland override is useful for diagnostic testing.
     platform=("QT_QPA_PLATFORM=${TERRARIADS_BOTTOM_PLATFORM:-xcb}")
     if [[ "${TERRARIADS_BOTTOM_PLATFORM:-xcb}" == xcb ]]; then flags+=(--claim-bottom); fi
+elif [[ -n "${DISPLAY:-}" ]]; then
+    # XWayland supports WM_HINTS input=false for a clickable companion window.
+    platform=("QT_QPA_PLATFORM=xcb")
+    flags=(--no-focus)
 fi
 logdir="${XDG_STATE_HOME:-$HOME/.local/state}/terrariads-steam"
 if mkdir -p "$logdir"; then
