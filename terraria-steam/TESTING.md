@@ -12,22 +12,22 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 
 - [ ] **End buff:** drink a potion with a timed buff, tap the buff, tap End buff. Debuffs show no button.
 - [ ] **Banners:** after killing 50 of one creature, Craft tab → Banners lists it; Claim 1 and Claim all put banners in the inventory, not on the cursor.
-- [ ] **Hold to craft:** hold Craft 1 on something you can make many of (torches); it keeps crafting until released.
-- [ ] **Recipe lookup links:** Details → Recipes shows item icons; tapping a result opens its own recipes.
+- [x] **Hold to craft:** (verified on Thor) hold Craft 1 on something you can make many of (torches); it keeps crafting until released.
+- [x] **Recipe lookup links:** (verified on Thor) Details → Recipes shows item icons; tapping a result opens its own recipes.
 - [ ] **Boss icons:** during a boss fight the map shows its icon and a health bar; tapping it shows name and life.
 - [ ] **Breath meter:** with HUD hiding on, dive underwater; the breath bubbles still show on the game screen.
 - [ ] **Panel font:** the info chips under the buffs, the Details page and the recipe lookup now use the same larger font as the rest of the panel.
-- [ ] **People tab:** lists your town NPCs with heads; homeless ones are yellow; housed ones show their home's direction from you.
-- [ ] **Check room here:** inside a valid house the panel says the housing is suitable and the game outlines the room; in a bad spot it says what is missing.
-- [ ] **Move in / Move out:** move a homeless NPC into the room you stand in; then Move out makes them homeless again.
-- [ ] **Nearby → Talk:** walk up to an NPC; the Nearby tab appears; Talk opens the conversation in the game and on the panel.
+- [x] **People tab:** (verified on Thor) lists your town NPCs with heads; homeless ones are yellow; housed ones show their home's direction from you.
+- [x] **Check room here:** (verified on Thor) inside a valid house the panel says the housing is suitable and the game outlines the room; in a bad spot it says what is missing.
+- [x] **Move in / Move out:** (verified on Thor) move a homeless NPC into the room you stand in; then Move out makes them homeless again.
+- [x] **Nearby → Talk:** (verified on Thor) walk up to an NPC; the Nearby tab appears; Talk opens the conversation in the game and on the panel.
 - [ ] **Conversation buttons:** the panel shows the same buttons as the game (Shop, Happiness, Close …); the Nurse's Heal shows its price; buttons work.
 - [ ] **Talking in the game:** right-clicking an NPC in the game switches the panel to the Nearby tab.
 - [ ] **Shop:** Shop lists the stock with prices and your money; Buy 1 puts the item in the inventory, not the cursor; holding Buy 1 repeats; not enough money is reported.
 - [ ] **Sell:** with a shop open, Inventory shows Sell instead of Trash; selling pays you and the item can be bought back from the shop.
-- [ ] **Chat log:** the Chat tab shows recent chat lines in the game's colours, such as NPC arrivals; item links show the item name.
-- [ ] **Send chat:** type with the panel keyboard (Shift capitalises one letter) and Send; the message appears in the game's chat. Try `/roll`.
-- [ ] **Emotes:** Emotes shows the groups; boss emotes appear only for bosses you have beaten; tapping one shows the bubble over your character.
+- [x] **Chat log:** (verified on Thor, Linux client under FEX) the Chat tab shows recent chat lines in the game's colours, such as NPC arrivals; item links show the item name.
+- [x] **Send chat:** (verified on Thor, Linux client under FEX) type with the panel keyboard (Shift capitalises one letter) and Send; the message appears in the game's chat. Try `/roll`.
+- [x] **Emotes:** (verified on Thor) Emotes shows the groups; boss emotes appear only for bosses you have beaten; tapping one shows the bubble over your character.
 - [ ] **Bestiary grid:** People → Bestiary shows portraits in the game's order, silhouettes for unfound creatures and "Found X of Y" matching the game's bestiary.
 - [ ] **Bestiary filters:** Enemies, Bosses, Critters, Town and Found each narrow the grid.
 - [ ] **Bestiary entry:** tap a slime: kills, habitats, stats, description and drops match the game's bestiary page; drop chances show only when the game shows them.

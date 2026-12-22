@@ -1111,7 +1111,7 @@ class Panel : public QWidget {
         }
         openDetails("Info accessories","");
         detailText->setProperty("waiting",false);
-        detailText->setPlainText("Info accessories\n\n"+lines.join("\n\n"));
+        setDetailText("Info accessories\n\n"+lines.join("\n\n"));
     }
     // The inventory item the details page shows; actions there apply only to it.
     QWidget *itemActionRow=nullptr;
@@ -1198,6 +1198,13 @@ class Panel : public QWidget {
         sendInventoryRequest({{"kind","item_action"},{"action",action},{"slot",actionSlot},{"type",actionType}});
         detailsPage->hide();
     }
+    // Plain text would otherwise inherit the link format left at the cursor by a
+    // previous page with links, underlining the whole page.
+    void setDetailText(const QString &text) {
+        detailText->clear();
+        detailText->setCurrentCharFormat(QTextCharFormat());
+        detailText->setPlainText(text);
+    }
     // Opens the shared details overlay with a placeholder until the bridge answers.
     int openDetails(const QString &heading, const QString &loading) {
         if(!detailsPage) {
@@ -1239,7 +1246,7 @@ class Panel : public QWidget {
             layout->addLayout(bottom);
             connect(close,&QPushButton::clicked,detailsPage,&QWidget::hide);
         }
-        detailText->setPlainText(heading+"\n\n"+loading);
+        setDetailText(heading+"\n\n"+loading);
         actionSlot=-1; actionUse.clear(); dropArmed=false; updateItemActionRow();
         lookupType=0; lookupName.clear(); lookupButton->hide();
         detailsPage->setGeometry(rect());
@@ -1250,7 +1257,7 @@ class Panel : public QWidget {
         const int id=++inspectionRequest;
         QTimer::singleShot(1500,this,[this,id]{
             if(inspectionRequest==id && detailsPage->isVisible() && detailText->property("waiting").toBool())
-                detailText->setPlainText(detailText->property("itemHeading").toString()+"\n\nDetails unavailable. Tap Back to try again.");
+                setDetailText(detailText->property("itemHeading").toString()+"\n\nDetails unavailable. Tap Back to try again.");
         });
         return id;
     }
@@ -1282,7 +1289,7 @@ class Panel : public QWidget {
         if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
         detailText->setProperty("waiting",false);
         if(obj.value("changed").toBool()) {
-            detailText->setPlainText(detailText->property("itemHeading").toString()+"\n\nThis recipe list changed. Go back and select it again.");
+            setDetailText(detailText->property("itemHeading").toString()+"\n\nThis recipe list changed. Go back and select it again.");
             return;
         }
         QString heading=obj.value("name").toString();
@@ -1300,7 +1307,7 @@ class Panel : public QWidget {
         QStringList lines;
         for(const auto line:obj.value("lines").toArray()) lines.append(line.toString());
         if(!lines.isEmpty()) sections.append(lines.join('\n'));
-        detailText->setPlainText(sections.join("\n\n"));
+        setDetailText(sections.join("\n\n"));
         detailText->verticalScrollBar()->setValue(0);
     }
     QLineEdit *recipeSearch=nullptr;
@@ -1340,7 +1347,7 @@ class Panel : public QWidget {
             if(!description.isEmpty()) sections.append(description.join('\n'));
             if(sections.size()==1) sections.append("No additional item details.");
         }
-        detailText->setPlainText(sections.join("\n\n"));
+        setDetailText(sections.join("\n\n"));
         detailText->verticalScrollBar()->setValue(0);
     }
     int hotbarRequest=0, moveRequest=0;
@@ -2072,7 +2079,7 @@ class Panel : public QWidget {
         if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
         detailText->setProperty("waiting",false);
         const int unlock=obj.value("unlock").toInt();
-        if(unlock==0) { detailText->setPlainText("Not found yet. Meet or defeat this creature to learn about it."); return; }
+        if(unlock==0) { setDetailText("Not found yet. Meet or defeat this creature to learn about it."); return; }
         const auto esc=[](const QString &t){return t.toHtmlEscaped();};
         const QString category=obj.value("category").toString();
         QString html="<h3>"+esc(obj.value("name").toString())+"</h3><p>"+

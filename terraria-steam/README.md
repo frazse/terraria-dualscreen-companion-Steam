@@ -76,7 +76,7 @@ With the same option, selecting an accessory on the Equipment tab shows **Hide**
 
 ### Recipe lookup, banners and repeat crafting
 
-With the same option, the details page of any item or recipe has a **Recipes** button. It lists the recipes that make the item and the recipes that use it, with item icons, ingredients and crafting stations, like the Guide's lookup. Tap a listed item to look up its own recipes. It matches ingredients with the game's own test, so recipe groups such as "Any Wood" count. Up to 40 and 60 entries are listed. **Banners** on the Craft tab lists the kill banners you have earned and not yet claimed. **Claim 1** and **Claim all** use the game's claim request. As if the inventory were closed, claimed banners go straight to the player rather than onto the cursor. Holding **Craft 1** repeats it, like holding the game's craft button. The recipe lookup was verified on the CachyOS Linux client. Banner claiming and the corrected hold-to-repeat still need a live check.
+With the same option, the details page of any item or recipe has a **Recipes** button. It lists the recipes that make the item and the recipes that use it, with item icons, ingredients and crafting stations, like the Guide's lookup. Tap a listed item to look up its own recipes. It matches ingredients with the game's own test, so recipe groups such as "Any Wood" count. Up to 40 and 60 entries are listed. **Banners** on the Craft tab lists the kill banners you have earned and not yet claimed. **Claim 1** and **Claim all** use the game's claim request. As if the inventory were closed, claimed banners go straight to the player rather than onto the cursor. Holding **Craft 1** repeats it, like holding the game's craft button. The recipe lookup was verified on the CachyOS Linux client, and its links and hold-to-repeat on the Thor's Linux client. Banner claiming still needs a live check.
 
 ### People, nearby NPCs and shops
 
@@ -84,7 +84,7 @@ With the same option, a **People** tab lists the world's town NPCs with their he
 
 When a town NPC is close enough to talk to, as the game's right-click allows, a **Nearby** tab appears. Select the NPC and tap **Talk** to start the conversation, as a right-click does. A conversation started in the game also brings the tab forward. The tab shows what the NPC says and the conversation's own buttons, read from the game's list: Shop, Happiness, Heal with its price, Quest, Close and the rest. Buttons that need the game's own window, such as the Tinkerer's reforge or the Guide's crafting slot, open that window on the game screen.
 
-While a shop is open, the tab lists its stock with prices and your savings across the inventory and banks. **Buy 1** pays the game's price and puts the item straight into the inventory rather than onto the cursor; holding it repeats. Inventory's **Trash** button becomes **Sell**, the game's shift-click sale, which also lets you buy the item back from the shop. Favourites and coins cannot be sold. None of this has been checked in the real game yet.
+While a shop is open, the tab lists its stock with prices and your savings across the inventory and banks. **Buy 1** pays the game's price and puts the item straight into the inventory rather than onto the cursor; holding it repeats. Inventory's **Trash** button becomes **Sell**, the game's shift-click sale, which also lets you buy the item back from the shop. Favourites and coins cannot be sold. On the Thor's Linux client, the People list, room check, move-in and move-out, and talking to nearby NPCs were verified. Conversation buttons, shops, buying and selling still need a live check.
 
 ### Sort, favourite, split, drop and use
 
@@ -109,7 +109,7 @@ Tap the health or mana bar to switch to the game's classic hearts and stars, inc
 
 ## Chat and emotes
 
-A **Chat** tab shows the game's recent chat lines with the game's colours, and item links appear as the item's name. The panel never takes keyboard focus from the game, so it has its own keyboard. Type a message and tap **Send**, which does what Enter does in the game's chat box in single-player. Commands such as `/roll`, `/emote` and `/playing` work; the game's debug commands are not run. **Emotes** shows the game's emote menu, grouped as in the game and including only the emotes the world has unlocked, such as bosses defeated. Tap one to show its bubble over your character. Chat and emotes need no launch option. They have not been checked in the real game yet.
+A **Chat** tab shows the game's recent chat lines with the game's colours, and item links appear as the item's name. The panel never takes keyboard focus from the game, so it has its own keyboard. Type a message and tap **Send**, which does what Enter does in the game's chat box in single-player. Commands such as `/roll`, `/emote` and `/playing` work; the game's debug commands are not run. **Emotes** shows the game's emote menu, grouped as in the game and including only the emotes the world has unlocked, such as bosses defeated. Tap one to show its bubble over your character. Chat and emotes need no launch option. The chat log, sending and emotes were verified on the Thor's Linux client.
 
 ## Bestiary
 

@@ -14,9 +14,16 @@ namespace TerrariaDSVanilla
         private static bool bestiaryUnsupported;
         private const int BestiaryPage = 250;
 
-        private static Dictionary<int, object> NpcSamples() =>
-            (lang?.Assembly.GetType("Terraria.ID.ContentSamples")?.GetField("NpcsByNetId", Flags)?.GetValue(null) as IDictionary)
-                ?.Cast<DictionaryEntry>().ToDictionary(e => (int)e.Key, e => e.Value);
+        // A generic Dictionary enumerates as KeyValuePair, so read it through IDictionaryEnumerator.
+        private static Dictionary<int, object> NpcSamples()
+        {
+            var samples = lang?.Assembly.GetType("Terraria.ID.ContentSamples")?.GetField("NpcsByNetId", Flags)?.GetValue(null) as IDictionary;
+            if (samples == null) return null;
+            var result = new Dictionary<int, object>();
+            var entry = samples.GetEnumerator();
+            while (entry.MoveNext()) result[Int(entry.Key)] = entry.Value;
+            return result;
+        }
 
         private static IList BestiaryEntries() => Read(Static("BestiaryDB"), "Entries") as IList;
 
