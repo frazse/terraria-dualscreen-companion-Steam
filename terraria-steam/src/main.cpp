@@ -584,7 +584,7 @@ class Panel : public QWidget {
     QWidget *craftPage=nullptr;
     QListWidget *recipeList=nullptr;
     QLabel *craftInfo=nullptr;
-    QPushButton *craftOne=nullptr, *craftTen=nullptr, *craftMax=nullptr;
+    QPushButton *craftOne=nullptr, *craftTen=nullptr, *craftMax=nullptr, *craftDetails=nullptr;
     QTimer craftRefresh;
     int recipeRequest=0;
     bool craftControl=false;
@@ -601,6 +601,7 @@ class Panel : public QWidget {
         craftTen->setEnabled(craftControl && times>=2);
         craftMax->setEnabled(craftControl && times>=2);
         craftMax->setText(times>=2 ? QString("Craft all (%1)").arg(times) : "Craft all");
+        craftDetails->setEnabled(item!=nullptr);
     }
     void showRecipes(const QJsonObject &obj) {
         if(obj.value("requestId").toInt()!=recipeRequest) return;
@@ -623,6 +624,7 @@ class Panel : public QWidget {
             row->setData(Qt::UserRole,r.value("recipe").toInt());
             row->setData(Qt::UserRole+1,r.value("type").toInt());
             row->setData(Qt::UserRole+2,times);
+            row->setData(Qt::UserRole+3,r.value("name").toString());
             row->setForeground(ItemGrid::rarityColor(r.value("rare").toInt()));
             const QImage sprite=loadIcon("Item",r.value("type").toInt());
             if(!sprite.isNull()) {
@@ -632,8 +634,8 @@ class Panel : public QWidget {
             recipeList->addItem(row);
             if(row->data(Qt::UserRole).toInt()==keep) recipeList->setCurrentItem(row);
         }
+        filterRecipes();
         recipeList->verticalScrollBar()->setValue(scroll);
-        updateCraftButtons();
     }
     void craft(int amount) {
         auto *item=recipeList->currentItem();
@@ -682,8 +684,8 @@ class Panel : public QWidget {
     QWidget *detailsPage=nullptr;
     QTextBrowser *detailText=nullptr;
     int inspectionRequest=0;
-    void inspect(const QString &container,const QJsonObject &item,const QString &slot) {
-        if(!gamePort) return;
+    // Opens the shared details overlay with a placeholder until the bridge answers.
+    int openDetails(const QString &heading, const QString &loading) {
         if(!detailsPage) {
             detailsPage=new QWidget(this);
             auto *layout=new QVBoxLayout(detailsPage);
@@ -696,22 +698,71 @@ class Panel : public QWidget {
             layout->addWidget(close);
             connect(close,&QPushButton::clicked,detailsPage,&QWidget::hide);
         }
-        const QString name=item.value("name").toString();
-        detailText->setPlainText(name+"\n"+slot+"\n\nLoading item details…");
+        detailText->setPlainText(heading+"\n\n"+loading);
         detailsPage->setGeometry(rect());
         detailsPage->raise();
         detailsPage->show();
+        detailText->setProperty("itemHeading",heading);
+        detailText->setProperty("waiting",true);
         const int id=++inspectionRequest;
+        QTimer::singleShot(1500,this,[this,id]{
+            if(inspectionRequest==id && detailsPage->isVisible() && detailText->property("waiting").toBool())
+                detailText->setPlainText(detailText->property("itemHeading").toString()+"\n\nDetails unavailable. Tap Back to try again.");
+        });
+        return id;
+    }
+    void inspect(const QString &container,const QJsonObject &item,const QString &slot) {
+        if(!gamePort) return;
+        const QString name=item.value("name").toString();
+        const int id=openDetails(name+"\n"+slot+QString(" · ×%1").arg(item.value("stack").toInt()),"Loading item details…");
         auto request=QJsonObject{{"version",1},{"kind","item_inspect"},{"token",token},
             {"requestId",id},{"container",container},{"slot",item.value("slot")},
             {"type",item.value("type")},{"name",name}};
         socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
-        detailText->setProperty("itemHeading",name+"\n"+slot+QString(" · ×%1").arg(item.value("stack").toInt()));
-        detailText->setProperty("waiting",true);
-        QTimer::singleShot(1500,this,[this,id]{
-            if(inspectionRequest==id && detailsPage->isVisible() && detailText->property("waiting").toBool())
-                detailText->setPlainText(detailText->property("itemHeading").toString()+"\n\nItem details unavailable. Tap Back to try again.");
-        });
+    }
+    void inspectRecipe() {
+        auto *row=recipeList->currentItem();
+        if(!gamePort || !row) return;
+        const int id=openDetails(row->text(),"Loading recipe…");
+        auto request=QJsonObject{{"version",1},{"kind","recipe_details"},{"token",token},{"requestId",id},
+            {"recipe",row->data(Qt::UserRole).toInt()},{"type",row->data(Qt::UserRole+1).toInt()}};
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+    }
+    void showRecipeDetails(const QJsonObject &obj) {
+        if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
+        detailText->setProperty("waiting",false);
+        if(obj.value("changed").toBool()) {
+            detailText->setPlainText(detailText->property("itemHeading").toString()+"\n\nThis recipe list changed. Go back and select it again.");
+            return;
+        }
+        QString heading=obj.value("name").toString();
+        if(obj.value("stack").toInt()>1) heading+=QString(" ×%1").arg(obj.value("stack").toInt());
+        QStringList sections{heading};
+        QStringList ingredients{"Ingredients"};
+        for(const auto v:obj.value("ingredients").toArray()) {
+            const auto i=v.toObject();
+            const int have=i.value("have").toInt(-1);
+            ingredients.append(QString("• %1 ×%2").arg(i.value("name").toString()).arg(i.value("stack").toInt())
+                + (have>=0 ? QString("  (have %1)").arg(have) : QString()));
+        }
+        sections.append(ingredients.join('\n'));
+        if(!obj.value("requires").toString().isEmpty()) sections.append(obj.value("requires").toString());
+        QStringList lines;
+        for(const auto line:obj.value("lines").toArray()) lines.append(line.toString());
+        if(!lines.isEmpty()) sections.append(lines.join('\n'));
+        detailText->setPlainText(sections.join("\n\n"));
+        detailText->verticalScrollBar()->setValue(0);
+    }
+    QLineEdit *recipeSearch=nullptr;
+    // Search filters the received list locally; the game is not asked again.
+    void filterRecipes() {
+        const QString needle=recipeSearch->text().trimmed();
+        for(int i=0; i<recipeList->count(); ++i) {
+            auto *row=recipeList->item(i);
+            row->setHidden(!needle.isEmpty() && !row->data(Qt::UserRole+3).toString().contains(needle,Qt::CaseInsensitive));
+        }
+        if(recipeList->currentItem() && recipeList->currentItem()->isHidden()) recipeList->setCurrentItem(nullptr);
+        updateCraftButtons();
     }
     void showItemDetails(const QJsonObject &obj) {
         if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
@@ -1045,6 +1096,43 @@ public:
         craftInfo=new QLabel("Open to list craftable recipes");
         craftInfo->setTextFormat(Qt::PlainText);
         craftLayout->addWidget(craftInfo);
+        // The panel never takes keyboard focus from the game, so search has its own keypad.
+        auto *searchRow=new QHBoxLayout;
+        recipeSearch=new QLineEdit;
+        recipeSearch->setPlaceholderText("Search recipes");
+        recipeSearch->setReadOnly(true);
+        recipeSearch->setFocusPolicy(Qt::NoFocus);
+        recipeSearch->setMinimumHeight(32);
+        auto *keysButton=new QPushButton("Keys");
+        keysButton->setCheckable(true);
+        keysButton->setMinimumHeight(32);
+        searchRow->addWidget(recipeSearch,1); searchRow->addWidget(keysButton);
+        craftLayout->addLayout(searchRow);
+        auto *keypad=new QWidget;
+        auto *keyGrid=new QGridLayout(keypad);
+        keyGrid->setContentsMargins(0,0,0,0); keyGrid->setSpacing(2);
+        const QStringList keyRows{"QWERTYUIOP","ASDFGHJKL","ZXCVBNM"};
+        for(int row=0; row<keyRows.size(); ++row) for(int col=0; col<keyRows[row].size(); ++col) {
+            const QString key=keyRows[row].mid(col,1);
+            auto *button=new QPushButton(key);
+            button->setFocusPolicy(Qt::NoFocus); button->setMinimumHeight(30);
+            keyGrid->addWidget(button,row,col);
+            connect(button,&QPushButton::clicked,this,[this,key]{recipeSearch->setText(recipeSearch->text()+key.toLower());});
+        }
+        const std::pair<const char*,int> special[]{{"Space",0},{"⌫",1},{"Clear",2}};
+        for(const auto &[label,action]:special) {
+            auto *button=new QPushButton(label);
+            button->setFocusPolicy(Qt::NoFocus); button->setMinimumHeight(30);
+            keyGrid->addWidget(button,2,7+action);
+            connect(button,&QPushButton::clicked,this,[this,action=action]{
+                QString text=recipeSearch->text();
+                if(action==0) text+=' '; else if(action==1) text.chop(1); else text.clear();
+                recipeSearch->setText(text);
+            });
+        }
+        keypad->hide();
+        craftLayout->addWidget(keypad);
+        connect(keysButton,&QPushButton::toggled,keypad,&QWidget::setVisible);
         recipeList=new QListWidget;
         recipeList->setIconSize(QSize(28,28));
         recipeList->setUniformItemSizes(true);
@@ -1053,11 +1141,14 @@ public:
         craftLayout->addWidget(recipeList,1);
         auto *craftButtons=new QHBoxLayout;
         craftOne=new QPushButton("Craft 1"); craftTen=new QPushButton("Craft 10"); craftMax=new QPushButton("Craft all");
-        for(auto *button:{craftOne,craftTen,craftMax}) { button->setMinimumHeight(36); craftButtons->addWidget(button); }
+        craftDetails=new QPushButton("Details");
+        for(auto *button:{craftDetails,craftOne,craftTen,craftMax}) { button->setMinimumHeight(36); craftButtons->addWidget(button); }
         craftLayout->addLayout(craftButtons);
         connect(craftOne,&QPushButton::clicked,this,[this]{craft(1);});
         connect(craftTen,&QPushButton::clicked,this,[this]{craft(10);});
         connect(craftMax,&QPushButton::clicked,this,[this]{craft(-1);});
+        connect(craftDetails,&QPushButton::clicked,this,[this]{inspectRecipe();});
+        connect(recipeSearch,&QLineEdit::textChanged,this,[this]{filterRecipes();});
         connect(recipeList,&QListWidget::currentItemChanged,this,[this]{updateCraftButtons();});
         updateCraftButtons();
         tabs->addTab(craftPage, "Craft");
@@ -1097,6 +1188,8 @@ public:
                     hotbarResult(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="recipes")
                     showRecipes(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="recipe_details")
+                    showRecipeDetails(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="inventory_result")
                     moveResult(obj);
             }

@@ -575,7 +575,7 @@ namespace TerrariaDSVanilla
 
         private static Func<object, object, bool> recipeAvailable;
         private static Func<object, int> recipeCount;
-        private static MethodInfo collectOwned, craftItem, adjTiles;
+        private static MethodInfo collectOwned, craftItem, adjTiles, groupText, ownedCount, requirementsText;
         private static FieldInfo recipeCountField;
         private static bool craftControl;
         private const int MaxListedRecipes = 400;
@@ -609,6 +609,12 @@ namespace TerrariaDSVanilla
                 Expression.Convert(pl, playerType), Expression.Constant(null, typeof(List<string>))), r, pl).Compile();
             recipeCount = Expression.Lambda<Func<object, int>>(Expression.Call(count, Expression.Convert(r, recipeType)), r).Compile();
             collectOwned = collect; craftItem = craft; adjTiles = adjacent; recipeCountField = number;
+            // Optional: ingredient and station text for the recipe details view.
+            groupText = recipeType.GetMethod("ProcessGroupsForText", Flags, null,
+                new[] { typeof(int), typeof(string).MakeByRefType() }, null);
+            var entry = recipeType.GetNestedType("RequiredItemEntry", Flags);
+            ownedCount = entry == null ? null : recipeType.GetMethod("GetAvailableItemCount", Flags, null, new[] { entry }, null);
+            requirementsText = main.GetMethod("GetRecipeRequirementsText", Flags, null, new[] { recipeType, typeof(bool) }, null);
             craftControl = true;
             log("Crafting control enabled");
         }
@@ -655,6 +661,48 @@ namespace TerrariaDSVanilla
                 list.RemoveRange(list.Count * 3 / 4, list.Count - list.Count * 3 / 4);
                 truncated = true;
             }
+        }
+
+        // Ingredients as the game's crafting window lists them, with the amounts owned.
+        private static void SendRecipeDetails(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), index = Int(request["recipe"]);
+            if (!craftControl || id <= 0) return;
+            var recipes = Static("recipe") as Array;
+            if (index < 0 || index >= Math.Min(recipes.Length, Int(recipeCountField.GetValue(null)))) return;
+            var recipe = recipes.GetValue(index);
+            var result = Read(recipe, "createItem");
+            if (Int(Read(result, "type")) != Int(request["type"]))
+            {
+                SendPacket(new { version = 1, kind = "recipe_details", token, requestId = id, changed = true });
+                return;
+            }
+            PrepareCrafting(player);
+            var required = Read(recipe, "requiredItem") as Array;
+            var lookup = Read(recipe, "requiredItemQuickLookup") as Array;
+            var ingredients = new List<object>();
+            for (int i = 0; required != null && i < required.Length; i++)
+            {
+                var item = required.GetValue(i);
+                if (IsAir(item)) break;
+                int type = Int(Read(item, "type"));
+                string name = Str(Read(item, "Name"));
+                if (groupText != null)
+                {
+                    var args = new object[] { type, null };
+                    if (Bool(groupText.Invoke(recipe, args)) && args[1] is string group) name = group;
+                }
+                int have = -1;
+                if (ownedCount != null && lookup != null && i < lookup.Length)
+                    have = Int(ownedCount.Invoke(null, new[] { lookup.GetValue(i) }));
+                ingredients.Add(new { type, name, stack = Int(Read(item, "stack")), have });
+            }
+            string requires = requirementsText == null ? "" : Str(requirementsText.Invoke(null, new object[] { recipe, true }));
+            string[] lines;
+            try { lines = TooltipLines(result); }
+            catch (Exception ex) when (ex is TargetInvocationException || ex is AmbiguousMatchException) { lines = new string[0]; }
+            SendPacket(new { version = 1, kind = "recipe_details", token, requestId = id, name = Str(Read(result, "Name")),
+                stack = Int(Read(result, "stack")), ingredients, requires, lines });
         }
 
         private static void Craft(object player, Dictionary<string, object> request)
@@ -1022,6 +1070,7 @@ namespace TerrariaDSVanilla
                     }
                     if (Str(kind) == "craft_list") { SendRecipes(player, obj); continue; }
                     if (Str(kind) == "craft") { Craft(player, obj); continue; }
+                    if (Str(kind) == "recipe_details") { SendRecipeDetails(player, obj); continue; }
                     if (Str(kind) == "chest_take") { TakeFromChest(player, obj); continue; }
                     if (Str(kind) == "chest_store") { StoreInChest(player, obj); continue; }
                     if (Str(kind) == "chest_action") { ChestAction(player, obj); continue; }
