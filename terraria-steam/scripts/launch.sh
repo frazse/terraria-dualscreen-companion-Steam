@@ -21,7 +21,25 @@ if ! command -v armada-run-bottom >/dev/null || [[ ! -r "${XDG_RUNTIME_DIR:-/run
 else
     bottom=(armada-run-bottom --defaults --)
 fi
-if [[ "${TERRARIADS_VANILLA:-0}" == 1 ]]; then
+linux_probe=
+if [[ "${TERRARIADS_LINUX:-0}" == 1 ]]; then
+    argv=("$@")
+    for i in "${!argv[@]}"; do
+        argument="${argv[$i]}"
+        if [[ "${argument##*/}" == Terraria && -x "$argument" && -f "${argument}.bin.x86_64" ]]; then
+            linux_probe="$here/linux-probe"
+            argv=("${argv[@]:0:i}" "$linux_probe/run-client.sh" "$argument" "${argv[@]:i+1}")
+            break
+        fi
+    done
+    if [[ -z "$linux_probe" || ! -x "$linux_probe/run-client.sh" || ! -r "$linux_probe/libterrariads-mono-probe.so" ||
+          ! -r "$linux_probe/TerrariaDSLinuxProbe.dll" ]]; then
+        note "Linux Terraria client or probe files missing; starting game normally."
+        exec "$@"
+    fi
+    set -- "${argv[@]}"
+    note "Using experimental Linux position probe"
+elif [[ "${TERRARIADS_VANILLA:-0}" == 1 ]]; then
     argv=("$@")
     found=0
     for i in "${!argv[@]}"; do
@@ -68,7 +86,11 @@ cleanup() { kill "$panel_pid" 2>/dev/null || :; wait "$panel_pid" 2>/dev/null ||
 stop() { if [[ -n "$game_pid" ]]; then kill -TERM "$game_pid" 2>/dev/null || :; fi; }
 trap cleanup EXIT
 trap stop TERM INT
-"$@" &
+if [[ -n "$linux_probe" ]]; then
+    TERRARIADS_LINUX_LOG="$logdir/linux-probe.log" "$@" &
+else
+    "$@" &
+fi
 game_pid=$!
 wait "$game_pid"; result=$?
 # A trapped signal can interrupt wait before the child has exited.

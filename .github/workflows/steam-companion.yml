@@ -62,3 +62,23 @@ jobs:
             bridge/TerrariaDSLauncher.exe.config
             bridge/0Harmony.dll
           if-no-files-found: error
+  linux-probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: |
+          dotnet build terraria-steam/linux-probe/LinuxProbe.csproj -c Release -o build
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared terraria-steam/linux-probe/profiler.c -o build/libterrariads-mono-probe.so
+          install -m 755 terraria-steam/scripts/launch.sh terraria-steam/linux-probe/run-client.sh build/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Terraria-DS-Steam-linux-probe
+          path: |
+            build/TerrariaDSLinuxProbe.dll
+            build/libterrariads-mono-probe.so
+            build/launch.sh
+            build/run-client.sh
+          if-no-files-found: error

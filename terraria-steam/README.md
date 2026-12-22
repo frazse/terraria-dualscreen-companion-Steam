@@ -71,3 +71,15 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 Roadmap: measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Verify the new Details screen on Thor and expand coverage of game tooltip formatting and player-adjusted stats. Refine touchscreen layout and gestures after Thor testing. Then add touch hotbar selection, inventory interaction, crafting, chest management and map waypoints. Optional top-screen HUD hiding follows equivalent bottom-screen functionality.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
+
+## Experimental Linux client probe
+
+The Steam Linux x86-64 Terraria depot runs through FEX on the Thor. It uses its own bundled Mono runtime. The optional Linux probe uses that runtime's profiler API to observe the game's update loop and report live tile coordinates and basic vitals to the existing ARM64 panel in single-player. It runs from the companion directory with the original Steam command. Inventory, equipment and map telemetry are pending Linux-port work.
+
+Use the Linux Steam client with the FEX compatibility tool. Install `run-client.sh`, `libterrariads-mono-probe.so` and `TerrariaDSLinuxProbe.dll` from the `Terraria-DS-Steam-linux-probe` CI artifact into `~/Games/Terraria-DS-Steam/linux-probe/` and its `launch.sh` into `~/Games/Terraria-DS-Steam/`. Run `chmod +x ~/Games/Terraria-DS-Steam/{launch.sh,linux-probe/run-client.sh}`. Enable the second screen in Armada Control and use:
+
+```text
+TERRARIADS_LINUX=1 /var/home/armada/Games/Terraria-DS-Steam/launch.sh /usr/libexec/armada/armada-game-launch %command%
+```
+
+Enter a single-player world. The expected panel heading is **Linux probe · Position telemetry**. Check `~/.local/state/terrariads-steam/linux-probe.log` for the Mono initialization, update callback and first position packet. The earlier vanilla Linux run averaged 55.55 FPS via FEX in one 1280×720 Eco capture. The probe still needs Thor testing.
