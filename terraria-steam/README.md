@@ -62,6 +62,10 @@ With the same option, Inventory shows **Equip** for items the game can equip: ar
 
 With the same option, the empty cell under the ammo column shows the game's trash can. **Trash** behaves like the game's quick trash. It moves the item into the trash can and permanently replaces whatever was there before. If the trash can is occupied, the button changes to **Replace trash** and needs a second tap within three seconds. Favorited items cannot be trashed. To restore an item, tap the trash slot, tap **Move** and pick an inventory slot. Moving an item onto the trash slot swaps it with the trash can's item, so nothing is lost. Journey mode research is not triggered by trashing from the panel. Trashing, replacing and restoring were verified on the CachyOS Linux client.
 
+### Chests and personal storage
+
+With the same option, opening a chest, Piggy Bank, Safe, Defender's Forge or Void Vault in the game shows a **Chest** tab on the panel and switches to it. The tab hides again when the container closes. **Loot all**, **Deposit all**, **Quick stack** and **Restock** call the game's own container buttons. Tap a container item and **Take** to move it to the inventory, as the game's shift-click does. While a container is open, Inventory shows **Store** in place of **Trash**. It places the item the way the game's shift-click does, filling existing stacks first. Favorited items stay where they are. Very large containers are shown without scrolling, so slots become small.
+
 ## Diagnostics
 
 ```bash

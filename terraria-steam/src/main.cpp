@@ -259,24 +259,28 @@ protected:
 };
 
 class ItemGrid : public QWidget {
-    bool equipment;
+    bool equipment, chest=false;
+    int chestSize=0;
+    bool inv() const { return !equipment && !chest; }
     int selected=-1, inspected=-1, moveFrom=-1, moveType=0, trashConfirm=-1;
-    QPushButton *details, *hold, *move, *equip, *trash;
-    bool hotbarControl=false, inventoryControl=false, equipControl=false, trashControl=false;
+    QPushButton *details, *hold, *move, *equip, *trash, *store;
+    bool hotbarControl=false, inventoryControl=false, equipControl=false, trashControl=false, storeControl=false;
     static constexpr int TrashSlot=59;
     QHash<int,QJsonObject> items;
     std::function<QImage(const QString&,int)> icon;
 
-    int columns() const { return equipment ? 10 : 12; }
-    int rows() const { return equipment ? 3 : 5; }
-    QRect slotArea() const { return rect().adjusted(equipment ? fontMetrics().horizontalAdvance("Equipment") + 12 : 4, equipment ? 4 : 20, -4, -38); }
+    int columns() const { return inv() ? 12 : 10; }
+    int rows() const { return chest ? qMax(1,(chestSize+9)/10) : equipment ? 3 : 5; }
+    QRect slotArea() const { return rect().adjusted(equipment ? fontMetrics().horizontalAdvance("Equipment") + 12 : 4, inv() ? 20 : 4, -4, -38); }
     int slotAt(int row, int column) const {
+        if(chest) { const int slot=row*10+column; return slot<chestSize ? slot : -1; }
         if(equipment) return row*10+column;
         if(column<10) return row*10+column;
         if(row<4) return (column==10 ? 50 : 54)+row;
         return column==10 ? 58 : TrashSlot;
     }
     QString label(int slot) const {
+        if(chest) return QString("Chest slot %1").arg(slot+1);
         if(equipment) {
             const QString part=QStringList{"Head","Body","Legs"}.value(slot%10,QString("Accessory %1").arg(slot%10-2));
             return QStringList{"Equipment","Vanity","Dye"}.value(slot/10)+" · "+part;
@@ -314,20 +318,24 @@ class ItemGrid : public QWidget {
     void updateActions() {
         const bool moving=moveFrom>=0;
         details->setVisible(!moving && items.contains(inspected));
-        hold->setVisible(!moving && hotbarControl && !equipment && inspected>=0 && inspected<10);
+        hold->setVisible(!moving && hotbarControl && inv() && inspected>=0 && inspected<10);
         hold->setEnabled(inspected!=selected);
         move->setText(moving ? "Cancel" : "Move");
-        move->setVisible(inventoryControl && !equipment && (moving || (movable(inspected) && items.contains(inspected))));
+        move->setVisible(inventoryControl && inv() && (moving || (movable(inspected) && items.contains(inspected))));
         // The bridge marks inventory items the game's right-click would equip.
-        equip->setVisible(!moving && equipControl && items.contains(inspected) &&
-            (equipment || (movable(inspected) && items.value(inspected).value("equip").toBool())));
+        const bool favorite=items.value(inspected).value("favorite").toBool();
+        equip->setVisible(!moving && items.contains(inspected) && (chest ? storeControl && !favorite : equipControl &&
+            (equipment || (movable(inspected) && items.value(inspected).value("equip").toBool()))));
+        // With a container open, the game's quick action turns from trash into a transfer.
+        store->setVisible(!moving && storeControl && inv() && inspected>=0 && inspected<58 &&
+            items.contains(inspected) && !favorite);
         // Quick trash, as in the game: never for favorites, and it replaces the trash can's item.
         if(trashConfirm!=inspected) trashConfirm=-1;
         trash->setText(trashConfirm>=0 ? "Replace trash" : "Trash");
-        trash->setVisible(!moving && trashControl && !equipment && inspected>=0 && inspected<58 &&
-            items.contains(inspected) && !items.value(inspected).value("favorite").toBool());
+        trash->setVisible(!moving && trashControl && !storeControl && inv() && inspected>=0 && inspected<58 &&
+            items.contains(inspected) && !favorite);
         int right=width()-4;
-        for(auto *button:{details,hold,move,equip,trash}) {
+        for(auto *button:{details,hold,move,equip,trash,store}) {
             if(button->isHidden()) continue;
             const int w=qMax(64,button->sizeHint().width());
             button->setGeometry(right-w,height()-34,w,30);
@@ -356,7 +364,7 @@ protected:
         QPainter p(this);
         const QRect area=slotArea();
         if(area.isEmpty()) return;
-        if(!equipment) {
+        if(inv()) {
             p.setPen(QColor("#a7bac1"));
             p.drawText(QRect(area.x(),0,area.width(),20),Qt::AlignVCenter,"Hotbar");
             for(int col=10; col<12; ++col) {
@@ -379,7 +387,7 @@ protected:
                 QRect cell=QRect(left,top,right-left,bottom-top).adjusted(2,2,-2,-2);
                 const auto item=items.value(slot);
                 const auto rarity=rarityColor(item.value("rare").toInt());
-                p.setBrush(slot==selected ? QColor("#36564b") : row==0&&!equipment ? QColor("#293641") : QColor("#202a31"));
+                p.setBrush(slot==selected ? QColor("#36564b") : row==0&&inv() ? QColor("#293641") : QColor("#202a31"));
                 p.setPen(QPen(slot==moveFrom ? QColor("#6fd3ff") : slot==inspected ? QColor("#f3de87") :
                     item.isEmpty() ? QColor("#37454b") : rarity,slot==moveFrom ? 3 : slot==inspected ? 2 : 1));
                 p.drawRoundedRect(cell,4,4);
@@ -425,7 +433,7 @@ protected:
             if(item.value("favorite").toBool()) detail+=" ★";
         }
         int available=width()-12;
-        for(auto *button:{details,hold,move,equip,trash}) if(!button->isHidden()) available=qMin(available,button->x()-12);
+        for(auto *button:{details,hold,move,equip,trash,store}) if(!button->isHidden()) available=qMin(available,button->x()-12);
         available=qMax(0,available);
         p.drawText(QRect(6,height()-34,available,30),Qt::AlignVCenter,
             fontMetrics().elidedText(detail,Qt::ElideRight,available));
@@ -436,13 +444,19 @@ public:
     std::function<void(int,int,int,int)> onMove;
     std::function<void(const QString&,int,int)> onEquip;
     std::function<void(int,int,int)> onTrash;
+    std::function<void(int,int)> onStore, onTake;
     ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {
         details=new QPushButton("Details",this);
         hold=new QPushButton("Hold item",this);
         move=new QPushButton("Move",this);
         equip=new QPushButton(equipment ? "Unequip" : "Equip",this);
         trash=new QPushButton("Trash",this);
-        details->hide(); hold->hide(); move->hide(); equip->hide(); trash->hide();
+        store=new QPushButton("Store",this);
+        details->hide(); hold->hide(); move->hide(); equip->hide(); trash->hide(); store->hide();
+        connect(store,&QPushButton::clicked,this,[this]{
+            const auto item=items.value(inspected);
+            if(storeControl && !item.isEmpty() && inspected<58 && onStore) onStore(inspected,item.value("type").toInt());
+        });
         connect(trash,&QPushButton::clicked,this,[this]{
             const auto item=items.value(inspected);
             if(!trashControl || item.isEmpty() || inspected>=58 || !onTrash) return;
@@ -462,6 +476,10 @@ public:
         });
         connect(equip,&QPushButton::clicked,this,[this]{
             const auto item=items.value(inspected);
+            if(chest) {
+                if(storeControl && !item.isEmpty() && onTake) onTake(inspected,item.value("type").toInt());
+                return;
+            }
             if(!equipControl || item.isEmpty() || !onEquip) return;
             const QString container=!equipment ? "inventory" : inspected>=20 ? "dye" : "armor";
             onEquip(container,equipment && inspected>=20 ? inspected-20 : inspected,item.value("type").toInt());
@@ -480,12 +498,26 @@ public:
         connect(details,&QPushButton::clicked,this,[this]{
             const auto item=items.value(inspected);
             if(!item.isEmpty() && onDetails)
-                onDetails(equipment ? (inspected>=20 ? "dye" : "armor") : "inventory",item,label(inspected));
+                onDetails(chest ? "chest" : equipment ? (inspected>=20 ? "dye" : "armor") : "inventory",item,label(inspected));
         });
     }
     void setHotbarControl(bool value) {
         if(hotbarControl==value) return;
         hotbarControl=value;
+        updateActions(); update();
+    }
+    // Chest grids show the open container; Take is the game's shift-click into the inventory.
+    void setChestMode() { chest=true; equip->setText("Take"); }
+    void setChestSize(int size) {
+        size=qBound(0,size,200);
+        if(chestSize==size) return;
+        chestSize=size;
+        if(inspected>=size) inspected=-1;
+        updateActions(); update();
+    }
+    void setStoreControl(bool value) {
+        if(storeControl==value) return;
+        storeControl=value;
         updateActions(); update();
     }
     void setTrashControl(bool value) {
@@ -510,7 +542,7 @@ public:
         for(auto v:data) {
             const auto item=v.toObject();
             const int slot=item.value("slot").toInt(-1);
-            if(slot>=0 && slot<(equipment ? 20 : 60) && item.value("stack").toInt()>0) next.insert(slot,item);
+            if(slot>=0 && slot<(chest ? chestSize : equipment ? 20 : 60) && item.value("stack").toInt()>0) next.insert(slot,item);
         }
         if(equipment) for(auto v:dyes) {
             const auto item=v.toObject();
@@ -541,7 +573,36 @@ class Panel : public QWidget {
     ItemGrid *inventory, *gear;
     MapView *map;
     QTimer watchdog;
-    QJsonArray inventoryData, gearData, dyeData, trashData;
+    QJsonArray inventoryData, gearData, dyeData, trashData, chestData;
+    ItemGrid *chestGrid=nullptr;
+    QTabWidget *tabs=nullptr;
+    QWidget *chestPage=nullptr;
+    QLabel *chestTitle=nullptr;
+    int openChest=-1, chestSize=0;
+    QString chestName;
+    static QString containerName(int id, const QString &name) {
+        switch(id) {
+            case -2: return "Piggy Bank";
+            case -3: return "Safe";
+            case -4: return "Defender's Forge";
+            case -5: return "Void Vault";
+            default: return name.isEmpty() ? "Chest" : name;
+        }
+    }
+    // Shows the Chest tab while the game has a container open, and hides it after.
+    void setOpenChest(int id) {
+        if(id==openChest) return;
+        const bool wasOpen=openChest!=-1;
+        openChest=id; chestData={}; chestSize=0; chestName.clear();
+        chestGrid->reset(); chestGrid->setChestSize(0);
+        inventory->setStoreControl(id!=-1);
+        const int index=tabs->indexOf(chestPage);
+        tabs->setTabVisible(index,id!=-1);
+        if(id!=-1) {
+            chestTitle->setText(containerName(id,{}));
+            if(!wasOpen) tabs->setCurrentWidget(chestPage);
+        } else if(tabs->currentWidget()==chestPage) tabs->setCurrentWidget(inventory);
+    }
     int selected=-1;
     QLabel *location;
     bool connected=false;
@@ -639,6 +700,10 @@ class Panel : public QWidget {
     void trashItem(int slot, int type, int trashType) {
         sendInventoryRequest({{"kind","inventory_trash"},{"slot",slot},{"type",type},{"trashType",trashType}});
     }
+    void chestRequest(const QString &kind, QJsonObject request) {
+        request.insert("kind",kind); request.insert("chest",openChest);
+        sendInventoryRequest(request);
+    }
     void equipItem(const QString &container, int slot, int type) {
         QJsonObject request{{"kind",container=="inventory" ? "inventory_equip" : "equipment_unequip"},{"slot",slot},{"type",type}};
         if(container!="inventory") request.insert("container",container);
@@ -649,10 +714,15 @@ class Panel : public QWidget {
         awaitingMove=false;
         const QString reason=obj.value("reason").toString(), action=obj.value("action").toString();
         actionFeedback=obj.value("ok").toBool() ? (action=="equip" ? "Equipped" : action=="unequip" ? "Moved to inventory"
-                : action=="trash" ? "Moved to trash"
+                : action=="trash" ? "Moved to trash" : action=="take" ? "Moved to inventory"
+                : action=="store" ? "Stored in "+containerName(openChest,chestName)
+                : action=="loot" ? "Looted all" : action=="deposit" ? "Deposited all"
+                : action=="stack" ? "Quick stacked" : action=="restock" ? "Restocked"
                 : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
             : reason=="full" ? "No room in the inventory"
-            : reason=="favorite" ? "Favorited items cannot be trashed"
+            : reason=="favorite" ? (action=="trash" ? "Favorited items cannot be trashed" : "Favorited items stay in place")
+            : reason=="closed" ? "The container is closed"
+            : reason=="chestfull" ? "The container is full"
             : reason=="rules" && action=="equip" ? "Terraria could not equip that item"
             : reason=="busy" ? "Busy: finish using the item and empty the cursor"
             : reason=="changed" ? "Inventory changed; try again"
@@ -690,6 +760,10 @@ class Panel : public QWidget {
             inventory->setItems(shown,selected);
         }
         if(gear->isVisible()) gear->setItems(gearData,-1,dyeData);
+        if(chestPage && chestPage->isVisible()) {
+            chestGrid->setChestSize(chestSize);
+            chestGrid->setItems(chestData);
+        }
     }
     void refreshBuffs(const QJsonObject &obj) {
         auto details=obj.value("buffDetails").toArray();
@@ -765,8 +839,17 @@ class Panel : public QWidget {
         if(obj.contains("equipment")) gearData=obj.value("equipment").toArray();
         if(obj.contains("dyes")) dyeData=obj.value("dyes").toArray();
         if(obj.contains("trash")) trashData=obj.value("trash").toArray();
+        const bool chestControl=obj.value("chestControl").toBool();
+        setOpenChest(chestControl ? obj.value("chestId").toInt(-1) : -1);
+        chestGrid->setStoreControl(chestControl && openChest!=-1);
+        if(openChest!=-1 && obj.contains("chest")) {
+            chestData=obj.value("chest").toArray();
+            chestSize=obj.value("chestSize").toInt();
+            chestName=obj.value("chestName").toString();
+            chestTitle->setText(containerName(openChest,chestName));
+        }
         const int nextSelected=obj.value("selected").toInt(-1);
-        if(nextSelected!=selected || obj.contains("inventory") || obj.contains("equipment") || obj.contains("dyes") || obj.contains("trash")) {
+        if(nextSelected!=selected || obj.contains("inventory") || obj.contains("equipment") || obj.contains("dyes") || obj.contains("trash") || obj.contains("chest")) {
             selected=nextSelected;
             refreshItems();
         }
@@ -825,7 +908,7 @@ public:
         buffLayout->addWidget(buffHint,1);
         buffStrip->setWidget(buffContent);
         layout->addWidget(buffStrip);
-        auto *tabs = new QTabWidget;
+        tabs = new QTabWidget;
         auto load=[this](const QString &kind,int type){return loadIcon(kind,type);};
         inventory = new ItemGrid(false,load); gear = new ItemGrid(true,load); map = new MapView;
         const auto inspectSlot=[this](const QString &container,const QJsonObject &item,const QString &slot){
@@ -837,6 +920,27 @@ public:
         const auto equipSlot=[this](const QString &container,int slot,int type){equipItem(container,slot,type);};
         inventory->onEquip=equipSlot; gear->onEquip=equipSlot;
         inventory->onTrash=[this](int slot,int type,int trashType){trashItem(slot,type,trashType);};
+        chestGrid=new ItemGrid(false,load); chestGrid->setChestMode();
+        chestGrid->onDetails=inspectSlot;
+        inventory->onStore=[this](int slot,int type){chestRequest("chest_store",{{"slot",slot},{"type",type}});};
+        chestGrid->onTake=[this](int slot,int type){chestRequest("chest_take",{{"slot",slot},{"type",type}});};
+        chestPage=new QWidget;
+        auto *chestLayout=new QVBoxLayout(chestPage);
+        chestLayout->setContentsMargins(0,0,0,0); chestLayout->setSpacing(4);
+        chestTitle=new QLabel("Chest");
+        chestTitle->setTextFormat(Qt::PlainText);
+        chestLayout->addWidget(chestTitle);
+        auto *chestButtons=new QHBoxLayout;
+        for(const auto &[label,action]:{std::pair{"Loot all","loot"},{"Deposit all","deposit"},
+                                         {"Quick stack","stack"},{"Restock","restock"}}) {
+            auto *button=new QPushButton(label);
+            button->setMinimumHeight(36);
+            chestButtons->addWidget(button);
+            const QString name=action;
+            connect(button,&QPushButton::clicked,this,[this,name]{chestRequest("chest_action",{{"action",name}});});
+        }
+        chestLayout->addLayout(chestButtons);
+        chestLayout->addWidget(chestGrid,1);
         map->onRequest=[this]{sendMapRequest();};
         auto *mapPage=new QWidget;
         auto *mapLayout=new QVBoxLayout(mapPage);
@@ -862,8 +966,10 @@ public:
         tabs->addTab(inventory, "Inventory");
         tabs->addTab(gear, "Equipment");
         tabs->addTab(mapPage, "Map");
+        tabs->addTab(chestPage, "Chest");
+        tabs->setTabVisible(tabs->indexOf(chestPage),false);
         layout->addWidget(tabs, 1);
-        connect(tabs,&QTabWidget::currentChanged,this,[this,tabs,mapPage](int index){
+        connect(tabs,&QTabWidget::currentChanged,this,[this,mapPage](int index){
             bool mapActive=tabs->widget(index)==mapPage;
             map->setActive(mapActive);
             hp->setVisible(!mapActive); mana->setVisible(!mapActive); stats->setVisible(!mapActive);
@@ -901,6 +1007,7 @@ public:
                 awaitingHotbar=false; awaitingMove=false; actionFeedbackAge.invalidate();
                 inventory->setHotbarControl(false); inventory->setInventoryControl(false);
                 inventory->setEquipControl(false); gear->setEquipControl(false); inventory->setTrashControl(false);
+                setOpenChest(-1); chestGrid->setStoreControl(false);
                 status->setText("Waiting for single-player world...");
                 header->setText("Terraria Dual Screen");
                 stats->setText("Defense —"); refreshBuffs({});

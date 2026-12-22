@@ -55,6 +55,8 @@ namespace TerrariaDSVanilla
         private static readonly SlotSnapshot Equipment = new SlotSnapshot();
         private static readonly SlotSnapshot Dyes = new SlotSnapshot();
         private static readonly SlotSnapshot Trash = new SlotSnapshot();
+        private static readonly SlotSnapshot Container = new SlotSnapshot();
+        private static int shownChest = -1;
         private static readonly Dictionary<int, string> BuffNames = new Dictionary<int, string>();
         private static readonly byte[] RequestBuffer = new byte[1024];
         private const int MapWidth = 120, MapHeight = 100, DetailWidth = 480, DetailHeight = 400, PatchSize = 32;
@@ -176,9 +178,9 @@ namespace TerrariaDSVanilla
             public void Reset() { slots = new Slot[0]; }
 
             public void Write(Dictionary<string, object> payload, string key, Array items, Array animations, bool full,
-                Func<object, bool> equippable = null)
+                Func<object, bool> equippable = null, int limit = int.MaxValue)
             {
-                int count = items?.Length ?? 0;
+                int count = Math.Max(0, Math.Min(limit, items?.Length ?? 0));
                 bool changed = slots.Length != count;
                 if (changed) slots = new Slot[count];
                 for (int i = 0; i < count; i++)
@@ -424,10 +426,10 @@ namespace TerrariaDSVanilla
         private static void SendItemDetails(object player, Dictionary<string, object> request)
         {
             string container = Str(request["container"]);
-            if (container != "inventory" && container != "armor" && container != "dye") return;
+            if (container != "inventory" && container != "armor" && container != "dye" && container != "chest") return;
             int id = Int(request["requestId"]), index = Int(request["slot"]), type = Int(request["type"]);
             string name = Str(request["name"]);
-            var slots = Read(player, container) as Array;
+            var slots = container == "chest" ? ContainerItems(player, out _) : Read(player, container) as Array;
             if (id <= 0 || type <= 0 || slots == null || index < 0 || index >= slots.Length) return;
             var item = slots.GetValue(index);
             if (Int(Read(item, "type")) != type || Str(Read(item, "Name")) != name || Int(Read(item, "stack")) <= 0)
@@ -567,6 +569,138 @@ namespace TerrariaDSVanilla
             quickTransfer = settings.GetValue(null);
             equipControl = true;
             log("Equipment control enabled");
+            ConfigureChests(game);
+        }
+
+        private static MethodInfo currentContainer, tryPlacingInChest, lootAll, depositAll, quickStack, restock;
+        private static bool chestControl;
+
+        // Chest, piggy bank, safe, forge and void vault buttons are the game's own ChestUI routines.
+        private static void ConfigureChests(Assembly game)
+        {
+            var itemType = game.GetType("Terraria.Item");
+            var chestType = game.GetType("Terraria.Chest");
+            var ui = game.GetType("Terraria.UI.ChestUI");
+            var container = game.GetType("Terraria.Player")?.GetMethod("GetCurrentContainer", Flags, null, Type.EmptyTypes, null);
+            Func<string, Type[], MethodInfo> find = (name, types) =>
+            {
+                var m = ui?.GetMethod(name, Flags, null, types, null);
+                return m != null && m.IsStatic ? m : null;
+            };
+            var place = find("TryPlacingInChest", new[] { itemType.MakeArrayType(), typeof(int), typeof(bool), typeof(int) });
+            var loot = find("LootAll", Type.EmptyTypes);
+            var deposit = find("DepositAll", Type.EmptyTypes);
+            var stack = find("QuickStack", new[] { typeof(bool) });
+            var refill = find("Restock", Type.EmptyTypes);
+            if (chestType == null || container == null || container.IsStatic || container.ReturnType != chestType ||
+                chestType.GetField("item", Flags)?.FieldType != itemType.MakeArrayType() ||
+                chestType.GetField("maxItems", Flags)?.FieldType != typeof(int) ||
+                place == null || place.ReturnType != typeof(bool) || loot == null || deposit == null || stack == null || refill == null)
+            {
+                log("Chest control unavailable: this Terraria build lacks the expected chest routines");
+                return;
+            }
+            currentContainer = container; tryPlacingInChest = place;
+            lootAll = loot; depositAll = deposit; quickStack = stack; restock = refill;
+            chestControl = true;
+            log("Chest control enabled");
+        }
+
+        // The open container's items, limited to its usable size; null when none is open.
+        private static Array ContainerItems(object player, out int size)
+        {
+            size = 0;
+            if (currentContainer == null || Int(Read(player, "chest")) == -1) return null;
+            var chest = currentContainer.Invoke(player, null);
+            var items = Read(chest, "item") as Array;
+            if (items == null) return null;
+            size = Math.Max(0, Math.Min(items.Length, Int(Read(chest, "maxItems"))));
+            return items;
+        }
+
+        private static void WriteContainer(object player, Dictionary<string, object> payload, Array animations, bool full)
+        {
+            if (!chestControl) return;
+            int id = Int(Read(player, "chest"));
+            var items = ContainerItems(player, out int size);
+            if (items == null) { if (shownChest != -1) Container.Reset(); shownChest = -1; return; }
+            // A different container may hold identical items; always resend on a switch.
+            if (id != shownChest) { Container.Reset(); full = true; shownChest = id; }
+            Container.Write(payload, "chest", items, animations, full, null, size);
+            if (!payload.ContainsKey("chest")) return;
+            payload["chestSize"] = size;
+            payload["chestName"] = id >= 0 ? Str(Read(currentContainer.Invoke(player, null), "name")) : "";
+        }
+
+        private static string ChestCheck(object player, Dictionary<string, object> request, out Array items, out int size)
+        {
+            items = null; size = 0;
+            var inventory = Read(player, "inventory") as Array;
+            string reason = InventoryBusy(player, inventory);
+            if (reason != null) return reason;
+            int id = Int(Read(player, "chest"));
+            if (!chestControl || id == -1 || id != Int(request["chest"])) return "closed";
+            items = ContainerItems(player, out size);
+            return items == null ? "closed" : null;
+        }
+
+        private static void TakeFromChest(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), slot = Int(request["slot"]);
+            if (id <= 0) return;
+            string reason = ChestCheck(player, request, out Array items, out int size);
+            if (reason == null && (slot < 0 || slot >= size)) reason = "slot";
+            if (reason == null)
+            {
+                var item = items.GetValue(slot);
+                if (IsAir(item) || Int(Read(item, "type")) != Int(request["type"])) reason = "changed";
+                else if (Bool(Read(item, "favorited"))) reason = "favorite";
+                else if (!Bool(canTakeItem.GetValue(itemSpace.Invoke(player, new[] { item }), null))) reason = "full";
+                else
+                {
+                    // The game's shift-click from a container slot.
+                    var rest = getItem.Invoke(player, new[] { item, quickTransfer });
+                    items.SetValue(rest, slot);
+                    if (!IsAir(rest)) reason = "full";
+                }
+            }
+            InventoryResult(id, "take", reason);
+        }
+
+        private static void StoreInChest(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), slot = Int(request["slot"]);
+            if (id <= 0) return;
+            string reason = ChestCheck(player, request, out _, out _);
+            var inventory = Read(player, "inventory") as Array;
+            if (reason == null && (slot < 0 || slot >= CursorSlot)) reason = "slot";
+            if (reason == null)
+            {
+                var item = inventory.GetValue(slot);
+                if (IsAir(item) || Int(Read(item, "type")) != Int(request["type"])) reason = "changed";
+                else if (Bool(Read(item, "favorited"))) reason = "favorite";
+                // The game's shift-click into an open container: check first, then place.
+                else if (!Bool(tryPlacingInChest.Invoke(null, new object[] { inventory, slot, true, 0 }))) reason = "chestfull";
+                else tryPlacingInChest.Invoke(null, new object[] { inventory, slot, false, 0 });
+            }
+            InventoryResult(id, "store", reason);
+        }
+
+        private static void ChestAction(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]);
+            string action = Str(request["action"]);
+            if (id <= 0) return;
+            string reason = ChestCheck(player, request, out _, out _);
+            if (reason == null)
+            {
+                if (action == "loot") lootAll.Invoke(null, null);
+                else if (action == "deposit") depositAll.Invoke(null, null);
+                else if (action == "stack") quickStack.Invoke(null, new object[] { false });
+                else if (action == "restock") restock.Invoke(null, null);
+                else reason = "slot";
+            }
+            InventoryResult(id, action, reason);
         }
 
         private static bool Equippable(object item)
@@ -768,6 +902,9 @@ namespace TerrariaDSVanilla
                         MoveInventoryItem(player, obj);
                         continue;
                     }
+                    if (Str(kind) == "chest_take") { TakeFromChest(player, obj); continue; }
+                    if (Str(kind) == "chest_store") { StoreInChest(player, obj); continue; }
+                    if (Str(kind) == "chest_action") { ChestAction(player, obj); continue; }
                     if (Str(kind) == "inventory_trash")
                     {
                         TrashInventoryItem(player, obj);
@@ -814,7 +951,7 @@ namespace TerrariaDSVanilla
             viewActive = false;
             binaryPatches = false;
             nextItems = nextFullItems = 0;
-            Inventory.Reset(); Equipment.Reset(); Dyes.Reset(); Trash.Reset(); BuffNames.Clear();
+            Inventory.Reset(); Equipment.Reset(); Dyes.Reset(); Trash.Reset(); Container.Reset(); shownChest = -1; BuffNames.Clear();
         }
 
         private static void SendPacket(object payload)
@@ -1158,7 +1295,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;
@@ -1186,6 +1323,7 @@ namespace TerrariaDSVanilla
                     Dyes.Write(payload, "dyes", Read(player,"dye") as Array, animations, full);
                     if (trashField != null)
                         Trash.Write(payload, "trash", new[] { trashField.GetValue(player) }, animations, full);
+                    WriteContainer(player, payload, animations, full);
                     if (full) nextFullItems = now + 3000;
                 }
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Encode(payload));
