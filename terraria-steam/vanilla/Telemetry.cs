@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -105,6 +106,7 @@ namespace TerrariaDSVanilla
             profile = Environment.GetEnvironmentVariable("TERRARIADS_PROFILE") == "1";
             hotbarRequested = Environment.GetEnvironmentVariable("TERRARIADS_HOTBAR") == "1";
             inventoryRequested = Environment.GetEnvironmentVariable("TERRARIADS_INVENTORY") == "1";
+            hudRequested = ParseHud(Environment.GetEnvironmentVariable("TERRARIADS_HIDE_HUD"));
             return true;
         }
 
@@ -116,6 +118,7 @@ namespace TerrariaDSVanilla
             mapHelper = game.GetType("Terraria.Map.MapHelper");
             ConfigureHotbar(game);
             ConfigureInventory(game);
+            ConfigureHud(game);
             if (lang != null) buffName = lang.GetMethod("GetBuffName", Flags, null, new[] { typeof(int) }, null);
         }
 
@@ -1045,6 +1048,101 @@ namespace TerrariaDSVanilla
         }
 
         // A request changes only the companion's map viewport, never the game or its camera.
+        // Optional top-screen HUD hiding. Only the parts the panel shows are hidden, and
+        // only while the panel is heard from; otherwise the game's own layers return.
+        private const int HudBars = 1, HudHotbar = 2, HudMinimap = 4;
+        private static int hudRequested, hudApplied = -1;
+        private static long panelSeen = -100000;
+        private static FieldInfo hudListField, hudNameField, minimapHeight;
+        private static IList hudList;
+        private static object[] hudOriginal;
+        private static object breathLayer;
+        private static Action drawBreath, clearBuffs;
+
+        private static int ParseHud(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value == "0") return 0;
+            if (value == "1" || value == "all") return HudBars | HudHotbar | HudMinimap;
+            int mask = 0;
+            foreach (var part in value.Split(','))
+            {
+                var name = part.Trim();
+                if (name == "bars") mask |= HudBars;
+                else if (name == "hotbar") mask |= HudHotbar;
+                else if (name == "minimap") mask |= HudMinimap;
+            }
+            return mask;
+        }
+
+        private static void ConfigureHud(Assembly game)
+        {
+            if (hudRequested == 0) return;
+            try
+            {
+                var layerType = game.GetType("Terraria.UI.GameInterfaceLayer");
+                var legacyType = game.GetType("Terraria.UI.LegacyGameInterfaceLayer");
+                var drawType = game.GetType("Terraria.UI.GameInterfaceDrawMethod");
+                hudListField = main.GetField("_gameInterfaceLayers", Flags);
+                hudNameField = layerType?.GetField("Name", Flags);
+                minimapHeight = main.GetField("mH", Flags);
+                var breath = main.GetMethod("DrawInterface_Resources_Breath", Flags, null, Type.EmptyTypes, null);
+                var clear = main.GetMethod("DrawInterface_Resources_ClearBuffs", Flags, null, Type.EmptyTypes, null);
+                var scaleField = layerType?.GetField("ScaleType", Flags);
+                if (legacyType == null || drawType == null || hudListField == null || hudNameField == null ||
+                    minimapHeight == null || breath == null || clear == null || scaleField == null || !breath.IsStatic || !clear.IsStatic)
+                    throw new MissingMemberException("HUD layer members");
+                drawBreath = (Action)Delegate.CreateDelegate(typeof(Action), breath);
+                clearBuffs = (Action)Delegate.CreateDelegate(typeof(Action), clear);
+                var uiScale = Enum.Parse(scaleField.FieldType, "UI");
+                var draw = Delegate.CreateDelegate(drawType, typeof(Telemetry).GetMethod(nameof(DrawBreathOnly), Flags));
+                breathLayer = Activator.CreateInstance(legacyType, "TerrariaDS: Breath", draw, uiScale);
+                log("HUD hiding enabled while the panel is connected");
+            }
+            catch (Exception ex)
+            {
+                hudRequested = 0;
+                log("HUD hiding unavailable: " + ex.Message);
+            }
+        }
+
+        // Replaces the resource bar layer: keeps the breath meter, skips hearts, mana and buffs.
+        private static bool DrawBreathOnly()
+        {
+            drawBreath();
+            clearBuffs();
+            return true;
+        }
+
+        private static void ApplyHud(int mask)
+        {
+            if (hudRequested == 0) return;
+            var instance = Static("instance");
+            var list = instance == null ? null : hudListField.GetValue(instance) as IList;
+            if (list == null) return;
+            if (!ReferenceEquals(list, hudList))
+            {
+                hudList = list;
+                hudOriginal = list.Cast<object>().ToArray();
+                hudApplied = -1;
+            }
+            if (mask == hudApplied) return;
+            var wanted = new List<object>(hudOriginal.Length);
+            foreach (var layer in hudOriginal)
+            {
+                string name = Str(hudNameField.GetValue(layer));
+                if (name == "Vanilla: Resource Bars" && (mask & HudBars) != 0) wanted.Add(breathLayer);
+                else if (name == "Vanilla: Hotbar" && (mask & HudHotbar) != 0) continue;
+                else if (name == "Vanilla: Map / Minimap" && (mask & HudMinimap) != 0) continue;
+                else wanted.Add(layer);
+            }
+            list.Clear();
+            foreach (var layer in wanted) list.Add(layer);
+            // The minimap layer sets the inventory offset; without it, leave room for no minimap.
+            if ((mask & HudMinimap) != 0) minimapHeight.SetValue(null, 0);
+            if (hudApplied != -1 || mask != 0) log(mask == 0 ? "HUD restored" : "HUD hidden: " + mask);
+            hudApplied = mask;
+        }
+
         private static void ReadPanelRequests(object player, long now)
         {
             var buffer = RequestBuffer;
@@ -1061,6 +1159,7 @@ namespace TerrariaDSVanilla
                     if (obj == null || !obj.ContainsKey("token") || Str(obj["token"]) != token ||
                         !obj.TryGetValue("kind", out object kind) ||
                         !obj.ContainsKey("version") || Int(obj["version"]) != 1) continue;
+                    panelSeen = now;
                     if (Str(kind) == "item_inspect")
                     {
                         SendItemDetails(player, obj);
@@ -1456,7 +1555,7 @@ namespace TerrariaDSVanilla
             long started = profile ? Stopwatch.GetTimestamp() : 0;
             try
             {
-                if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0) { ResetMapView(); return; }
+                if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0) { ApplyHud(0); ResetMapView(); return; }
                 var player = Static("LocalPlayer");
                 if (player == null)
                 {
@@ -1510,6 +1609,7 @@ namespace TerrariaDSVanilla
                     socket.SendTo(bytes, destination);
                     if (!first) { first = true; log("First state packet sent"); }
                     ReadPanelRequests(player, now);
+                    ApplyHud(now - panelSeen < 5000 ? hudRequested : 0);
                     TrySendMap(tileX, tileY, now);
                 }
             }

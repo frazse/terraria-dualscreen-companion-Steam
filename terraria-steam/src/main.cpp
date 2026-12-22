@@ -1061,7 +1061,8 @@ class Panel : public QWidget {
     void sendMapRequest() {
         if(!gamePort) return;
         auto payload=map->requestPayload();
-        if(payload.isEmpty()) return;
+        // Before the map is opened, a heartbeat tells the bridge the panel is running.
+        if(payload.isEmpty()) payload=QJsonObject{{"kind","panel_alive"}};
         payload.insert("version",1); payload.insert("token",token);
         socket.writeDatagram(QJsonDocument(payload).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
         mapRequestAge.restart();
