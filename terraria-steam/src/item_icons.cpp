@@ -112,7 +112,8 @@ QImage readTerrariaTexture(const QString &path)
     quint32 format = 0, width = 0, height = 0, levels = 0, length = 0;
     in >> format >> width >> height >> levels >> length;
     if (in.status() != QDataStream::Ok || format != 0 || !width || !height ||
-        width > 1024 || height > 1024 || !levels || length != width * height * 4 ||
+        // The emote sheet is 1092 pixels tall; maxSize still bounds the pixel data.
+        width > 2048 || height > 2048 || !levels || length != width * height * 4 ||
         length > data.size() - in.device()->pos()) return {};
     QImage image(reinterpret_cast<const uchar *>(data.constData() + in.device()->pos()),
                  int(width), int(height), QImage::Format_RGBA8888_Premultiplied);

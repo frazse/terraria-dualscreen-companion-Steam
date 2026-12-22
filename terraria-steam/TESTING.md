@@ -25,6 +25,9 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [ ] **Talking in the game:** right-clicking an NPC in the game switches the panel to the Nearby tab.
 - [ ] **Shop:** Shop lists the stock with prices and your money; Buy 1 puts the item in the inventory, not the cursor; holding Buy 1 repeats; not enough money is reported.
 - [ ] **Sell:** with a shop open, Inventory shows Sell instead of Trash; selling pays you and the item can be bought back from the shop.
+- [ ] **Chat log:** the Chat tab shows recent chat lines in the game's colours, such as NPC arrivals; item links show the item name.
+- [ ] **Send chat:** type with the panel keyboard (Shift capitalises one letter) and Send; the message appears in the game's chat. Try `/roll`.
+- [ ] **Emotes:** Emotes shows the groups; boss emotes appear only for bosses you have beaten; tapping one shows the bubble over your character.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)

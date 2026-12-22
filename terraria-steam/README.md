@@ -107,6 +107,10 @@ Tap the health or mana bar to switch to the game's classic hearts and stars, inc
 
 **Pause** opens the game's in-game settings window, which pauses single-player like the Esc menu. It closes any open chest or NPC dialog, as the game does. **Resume** closes it again and restores the inventory to how it was. If the panel stops responding for five seconds, the bridge closes the window it opened. Info readings, hearts and stars, and pause were verified on the CachyOS Linux client.
 
+## Chat and emotes
+
+A **Chat** tab shows the game's recent chat lines with the game's colours, and item links appear as the item's name. The panel never takes keyboard focus from the game, so it has its own keyboard. Type a message and tap **Send**, which does what Enter does in the game's chat box in single-player. Commands such as `/roll`, `/emote` and `/playing` work; the game's debug commands are not run. **Emotes** shows the game's emote menu, grouped as in the game and including only the emotes the world has unlocked, such as bosses defeated. Tap one to show its bubble over your character. Chat and emotes need no launch option. They have not been checked in the real game yet.
+
 ## Map NPCs, bosses and block names
 
 The Map tab shows town NPC heads and boss icons from the game's own textures, chosen with the same routines the game's map uses. Bosses get a health bar; worm bosses share one bar. Tap a head to see the NPC's name, or a boss for its name and life. Hold a finger still on the map for about half a second to see what is at that explored spot. Ores, trees, furniture and other map objects use the game's map hover names; plain blocks, walls and liquids fall back to the tile itself, named after the item that places it (for example "Dirt Block" or "Grass"), and open sky says "Sky". Unexplored spots say so. The NPC list is sent about once a second, only while the Map tab is open. Town NPC heads and long-press names were verified on the CachyOS Linux client. Boss icons and health bars still need a live check.
@@ -143,7 +147,7 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. Chat with an on-screen keyboard, emotes, and the bestiary.
+1. The bestiary.
 2. Inventory drag and drop, edge gestures and reforge percentages in the item window.
 3. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
 4. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.

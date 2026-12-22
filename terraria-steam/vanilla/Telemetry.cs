@@ -120,6 +120,7 @@ namespace TerrariaDSVanilla
             ConfigureInventory(game);
             ConfigureHud(game);
             ConfigureInfo(game);
+            ConfigureChat(game);
             if (lang != null) buffName = lang.GetMethod("GetBuffName", Flags, null, new[] { typeof(int) }, null);
         }
 
@@ -1761,6 +1762,10 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "equipment_extra") { EquipmentExtra(player, obj); continue; }
                     if (Str(kind) == "map_tile") { SendMapTile(obj); continue; }
                     if (Str(kind) == "people_list") { SendPeople(obj); continue; }
+                    if (Str(kind) == "chat_log") { SendChatLog(obj); continue; }
+                    if (Str(kind) == "chat_send") { SendChat(player, obj); continue; }
+                    if (Str(kind) == "emote_list") { SendEmotes(obj); continue; }
+                    if (Str(kind) == "emote") { Emote(player, obj); continue; }
                     if (Str(kind) == "housing") { Housing(player, obj); continue; }
                     if (Str(kind) == "talk") { Talk(player, obj); continue; }
                     if (Str(kind) == "shop_buy") { ShopBuy(player, obj); continue; }
@@ -2276,7 +2281,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"worldId",WorldId()}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"bannerControl",claimableBanners != null}, {"itemActions",itemActions.ToArray()}, {"paused",Bool(Static("ingameOptionsWindow"))}, {"pauseControl",optionsOpen != null && optionsClose != null}, {"info",SafeInfoReadings(player)}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"bannerControl",claimableBanners != null}, {"chatControl",chatControl}, {"emoteControl",emoteMenu != null && playerEmote != null}, {"itemActions",itemActions.ToArray()}, {"paused",Bool(Static("ingameOptionsWindow"))}, {"pauseControl",optionsOpen != null && optionsClose != null}, {"info",SafeInfoReadings(player)}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;

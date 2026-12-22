@@ -1381,6 +1381,7 @@ class Panel : public QWidget {
         awaitingMove=false;
         if(obj.value("action").toString()=="craft") requestRecipes();
         if(obj.value("action").toString()=="banner") requestBanners();
+        if(obj.value("action").toString()=="chat" && obj.value("ok").toBool()) { chatInput->clear(); requestChat(); }
         const QString reason=obj.value("reason").toString(), action=obj.value("action").toString();
         actionFeedback=obj.value("ok").toBool() ? (action=="equip" ? "Equipped" : action=="unequip" ? "Moved to inventory"
                 : action=="trash" ? "Moved to trash" : action=="take" ? "Moved to inventory"
@@ -1392,6 +1393,7 @@ class Panel : public QWidget {
                 : action=="loadout" ? "Loadout switched" : action=="buff" ? "Buff ended" : action=="banner" ? "Banner claimed"
                 : action=="split" ? "Stack split" : action=="drop" ? "Dropped" : action=="use" ? "Done"
                 : action=="talk" ? "Done" : action=="buy" ? "Bought" : action=="sell" ? "Sold"
+                : action=="chat" ? "Sent" : action=="emote" ? "Emote shown"
                 : action=="craft" ? (obj.value("onCursor").toBool() ? "Crafted; no room, the item is on the cursor" : "Crafted")
                 : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
             : reason=="full" ? (action=="split" ? "No empty slot for the split stack" : "No room in the inventory")
@@ -1407,6 +1409,8 @@ class Panel : public QWidget {
             : reason=="locked" ? "Terraria could not open it (a lock box needs its key)"
             : reason=="favorite" ? (action=="trash" ? "Favorited items cannot be trashed" : action=="drop" ? "Favorited items cannot be dropped" : "Favorited items stay in place")
             : reason=="money" ? "Not enough money"
+            : reason=="long" ? "That message is too long"
+            : reason=="rules" && action=="emote" ? "That emote is not unlocked yet"
             : reason=="far" ? "Too far away to talk"
             : reason=="closed" && (action=="talk" || action=="buy" || action=="sell") ? "The conversation has ended"
             : reason=="rules" && action=="sell" ? "The shop will not buy that"
@@ -1554,6 +1558,7 @@ class Panel : public QWidget {
         if(obj.contains("trash")) trashData=obj.value("trash").toArray();
         updateEquipmentExtras(obj);
         updateTown(obj);
+        updateChat(obj);
         const bool chestControl=obj.value("chestControl").toBool();
         setOpenChest(chestControl ? obj.value("chestId").toInt(-1) : -1);
         chestGrid->setStoreControl(chestControl && openChest!=-1);
@@ -1802,6 +1807,171 @@ class Panel : public QWidget {
         shownPeople={}; shownNearby={}; shownTalkButtons={}; shownShop={};
         while(auto *item=talkButtons->takeAt(0)) { delete item->widget(); delete item; }
         housingResult->clear();
+    }
+    // Chat: the game's chat log, an on-screen keyboard for sending, and emotes.
+    QWidget *chatPage=nullptr, *chatKeys=nullptr, *emoteView=nullptr;
+    QTextBrowser *chatLog=nullptr;
+    QLineEdit *chatInput=nullptr;
+    QPushButton *emoteToggle=nullptr, *shiftKey=nullptr;
+    QList<QPushButton*> letterKeys;
+    QGridLayout *emoteGrid=nullptr;
+    QTimer chatRefresh;
+    int chatRequest=0, emoteRequest=0;
+    bool chatControl=false, emoteControl=false, shifted=false;
+    QJsonArray shownChat, shownEmotes;
+    QImage emoteSheet;
+    void requestChat() {
+        if(chatControl && chatPage->isVisible()) sendTownRequest({{"kind","chat_log"}},chatRequest);
+    }
+    void showChat(const QJsonObject &obj) {
+        if(obj.value("requestId").toInt()!=chatRequest) return;
+        const auto lines=obj.value("lines").toArray();
+        if(lines==shownChat) return;
+        shownChat=lines;
+        auto *bar=chatLog->verticalScrollBar();
+        const bool atBottom=bar->value()>=bar->maximum()-4;
+        QString html;
+        for(const auto line:lines) {
+            html+="<p style=\"margin:2px 0\">";
+            for(const auto run:line.toArray()) {
+                const auto r=run.toObject();
+                const QColor colour(r.value("color").toString());
+                html+=QString("<span style=\"color:%1\">%2</span>").arg(colour.isValid() ? colour.name() : "#edf1f3",r.value("text").toString().toHtmlEscaped());
+            }
+            html+="</p>";
+        }
+        if(lines.isEmpty()) html="<p style=\"color:#a7bac1\">No chat messages yet.</p>";
+        chatLog->setHtml(html);
+        if(atBottom) bar->setValue(bar->maximum());
+    }
+    void sendChat() {
+        const QString text=chatInput->text().trimmed();
+        if(text.isEmpty()) return;
+        sendInventoryRequest({{"kind","chat_send"},{"text",text}});
+    }
+    void typeKey(const QString &key) {
+        if(chatInput->text().size()>=200) return;
+        chatInput->setText(chatInput->text()+key);
+        if(shifted) { shifted=false; updateKeyLabels(); }
+    }
+    void updateKeyLabels() {
+        shiftKey->setChecked(shifted);
+        for(auto *key:letterKeys) key->setText(shifted ? key->text().toUpper() : key->text().toLower());
+    }
+    void requestEmotes() {
+        if(emoteControl) sendTownRequest({{"kind","emote_list"}},emoteRequest);
+    }
+    QIcon emoteIcon(int id, int rows) {
+        if(emoteSheet.isNull()) emoteSheet=readTerrariaTexture(QDir(images).filePath("Extra_48.xnb"));
+        if(emoteSheet.isNull() || rows<=0) return {};
+        const int w=emoteSheet.width()/8, h=emoteSheet.height()/rows;
+        // Each emote has two animation frames; the first is shown, as on the game's emote menu.
+        return QIcon(QPixmap::fromImage(emoteSheet.copy(id%4*2*w,(id/4+1)*h,w,h)));
+    }
+    void showEmotes(const QJsonObject &obj) {
+        if(obj.value("requestId").toInt()!=emoteRequest) return;
+        const auto groups=obj.value("groups").toArray();
+        if(groups==shownEmotes) return;
+        shownEmotes=groups;
+        while(auto *item=emoteGrid->takeAt(0)) { delete item->widget(); delete item; }
+        const int rows=obj.value("sheetRows").toInt();
+        int row=0;
+        for(const auto value:groups) {
+            const auto group=value.toObject();
+            auto *title=new QLabel(group.value("name").toString());
+            title->setTextFormat(Qt::PlainText);
+            emoteGrid->addWidget(title,row++,0,1,8);
+            int col=0;
+            for(const auto e:group.value("emotes").toArray()) {
+                const auto emote=e.toObject();
+                const int id=emote.value("id").toInt();
+                auto *button=new QToolButton;
+                button->setIcon(emoteIcon(id,rows)); button->setIconSize(QSize(34,28));
+                button->setMinimumSize(44,40);
+                button->setToolTip(emote.value("name").toString());
+                button->setAccessibleName(emote.value("name").toString());
+                connect(button,&QToolButton::clicked,this,[this,id]{sendInventoryRequest({{"kind","emote"},{"emote",id}});});
+                emoteGrid->addWidget(button,row,col);
+                if(++col==8) { col=0; ++row; }
+            }
+            if(col) ++row;
+        }
+    }
+    void updateChat(const QJsonObject &obj) {
+        const bool control=obj.value("chatControl").toBool(), emotes=obj.value("emoteControl").toBool();
+        if(control==chatControl && emotes==emoteControl) return;
+        chatControl=control; emoteControl=emotes;
+        tabs->setTabVisible(tabs->indexOf(chatPage),control || emotes);
+        emoteToggle->setVisible(emotes);
+        chatKeys->setVisible(control && !emoteToggle->isChecked());
+        if(!emotes) emoteToggle->setChecked(false);
+    }
+    void resetChat() {
+        chatControl=emoteControl=false;
+        tabs->setTabVisible(tabs->indexOf(chatPage),false);
+        emoteToggle->setChecked(false);
+        shownChat={}; shownEmotes={}; chatLog->clear(); chatInput->clear();
+        while(auto *item=emoteGrid->takeAt(0)) { delete item->widget(); delete item; }
+    }
+    QWidget *buildChatPage() {
+        chatPage=new QWidget;
+        auto *layout=new QVBoxLayout(chatPage);
+        layout->setContentsMargins(0,0,0,0); layout->setSpacing(4);
+        chatLog=new QTextBrowser;
+        chatLog->setOpenLinks(false);
+        QScroller::grabGesture(chatLog->viewport(),QScroller::TouchGesture);
+        layout->addWidget(chatLog,1);
+        emoteView=new QScrollArea;
+        auto *emoteScroll=static_cast<QScrollArea*>(emoteView);
+        emoteScroll->setWidgetResizable(true); emoteScroll->setFrameShape(QFrame::NoFrame);
+        auto *emoteContent=new QWidget;
+        emoteGrid=new QGridLayout(emoteContent);
+        emoteGrid->setContentsMargins(0,0,0,0); emoteGrid->setSpacing(2);
+        emoteScroll->setWidget(emoteContent);
+        QScroller::grabGesture(emoteScroll->viewport(),QScroller::TouchGesture);
+        emoteView->hide();
+        layout->addWidget(emoteView,2);
+        auto *inputRow=new QHBoxLayout;
+        // The panel never takes keyboard focus from the game, so typing uses its own keys.
+        chatInput=new QLineEdit;
+        chatInput->setPlaceholderText("Type a message or a command such as /roll");
+        chatInput->setReadOnly(true); chatInput->setFocusPolicy(Qt::NoFocus); chatInput->setMinimumHeight(32);
+        emoteToggle=new QPushButton("Emotes"); emoteToggle->setCheckable(true); emoteToggle->setMinimumHeight(32); emoteToggle->hide();
+        inputRow->addWidget(chatInput,1); inputRow->addWidget(emoteToggle);
+        layout->addLayout(inputRow);
+        chatKeys=new QWidget;
+        auto *keys=new QGridLayout(chatKeys);
+        keys->setContentsMargins(0,0,0,0); keys->setSpacing(2);
+        const QStringList rows{"1234567890","qwertyuiop","asdfghjkl'","zxcvbnm,.?"};
+        for(int r=0; r<rows.size(); ++r) for(int c=0; c<rows[r].size(); ++c) {
+            auto *key=new QPushButton(rows[r].mid(c,1));
+            key->setFocusPolicy(Qt::NoFocus); key->setMinimumHeight(32);
+            if(key->text().at(0).isLetter()) letterKeys<<key;
+            connect(key,&QPushButton::clicked,this,[this,key]{typeKey(key->text());});
+            keys->addWidget(key,r,c);
+        }
+        shiftKey=new QPushButton("Shift"); shiftKey->setCheckable(true);
+        auto *slash=new QPushButton("/"), *bang=new QPushButton("!"), *space=new QPushButton("Space");
+        auto *back=new QPushButton("⌫"), *send=new QPushButton("Send");
+        int c=0;
+        for(const auto &[key,span]:std::initializer_list<std::pair<QPushButton*,int>>{{shiftKey,2},{slash,1},{bang,1},{space,3},{back,1},{send,2}}) {
+            key->setFocusPolicy(Qt::NoFocus); key->setMinimumHeight(32);
+            keys->addWidget(key,4,c,1,span); c+=span;
+        }
+        connect(shiftKey,&QPushButton::clicked,this,[this]{shifted=!shifted; updateKeyLabels();});
+        connect(slash,&QPushButton::clicked,this,[this]{typeKey("/");});
+        connect(bang,&QPushButton::clicked,this,[this]{typeKey("!");});
+        connect(space,&QPushButton::clicked,this,[this]{typeKey(" ");});
+        back->setAutoRepeat(true);
+        connect(back,&QPushButton::clicked,this,[this]{QString t=chatInput->text(); t.chop(1); chatInput->setText(t);});
+        connect(send,&QPushButton::clicked,this,[this]{sendChat();});
+        layout->addWidget(chatKeys);
+        connect(emoteToggle,&QPushButton::toggled,this,[this](bool on){
+            emoteView->setVisible(on); chatKeys->setVisible(!on && chatControl);
+            if(on) requestEmotes();
+        });
+        connect(&chatRefresh,&QTimer::timeout,this,[this]{requestChat();});
+        return chatPage;
     }
     QWidget *buildPeoplePage() {
         peoplePage=new QWidget;
@@ -2195,6 +2365,8 @@ public:
         tabs->setTabVisible(tabs->indexOf(chestPage),false);
         tabs->addTab(buildNearbyPage(), "Nearby");
         tabs->addTab(buildPeoplePage(), "People");
+        tabs->addTab(buildChatPage(), "Chat");
+        tabs->setTabVisible(tabs->indexOf(chatPage),false);
         tabs->setTabVisible(tabs->indexOf(nearbyPage),false);
         tabs->setTabVisible(tabs->indexOf(peoplePage),false);
         layout->addWidget(tabs, 1);
@@ -2210,6 +2382,8 @@ public:
             else craftRefresh.stop();
             if(tabs->widget(index)==peoplePage) { requestPeople(); peopleRefresh.start(1500); }
             else peopleRefresh.stop();
+            if(tabs->widget(index)==chatPage) { requestChat(); chatRefresh.start(1000); if(emoteToggle->isChecked()) requestEmotes(); }
+            else chatRefresh.stop();
         });
         if (!socket.bind(QHostAddress::LocalHost, port, QUdpSocket::DontShareAddress))
             throw std::runtime_error(socket.errorString().toStdString());
@@ -2248,6 +2422,10 @@ public:
                     showBanners(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="people")
                     showPeople(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="chat_log")
+                    showChat(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="emotes")
+                    showEmotes(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="housing_result")
                     showHousing(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="inventory_result")
@@ -2266,7 +2444,7 @@ public:
                 petButton->hide(); lightButton->hide(); for(auto *button:loadoutButtons) button->hide();
                 bannersButton->setChecked(false); bannersButton->hide(); bannerList->clear(); shownBanners={};
                 gear->setHiddenAccessories({});
-                setOpenChest(-1); chestGrid->setStoreControl(false); resetTown();
+                setOpenChest(-1); chestGrid->setStoreControl(false); resetTown(); resetChat();
                 craftControl=false; tabs->setTabVisible(tabs->indexOf(craftPage),false);
                 recipeList->clear(); shownRecipes={}; updateCraftButtons();
                 status->setText("Waiting for single-player world...");
