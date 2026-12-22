@@ -28,9 +28,11 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [x] **Chat log:** (verified on Thor, Linux client under FEX) the Chat tab shows recent chat lines in the game's colours, such as NPC arrivals; item links show the item name.
 - [x] **Send chat:** (verified on Thor, Linux client under FEX) type with the panel keyboard (Shift capitalises one letter) and Send; the message appears in the game's chat. Try `/roll`.
 - [x] **Emotes:** (verified on Thor) Emotes shows the groups; boss emotes appear only for bosses you have beaten; tapping one shows the bubble over your character.
-- [ ] **Bestiary grid:** People → Bestiary shows portraits in the game's order, silhouettes for unfound creatures and "Found X of Y" matching the game's bestiary.
-- [ ] **Bestiary filters:** Enemies, Bosses, Critters, Town and Found each narrow the grid.
-- [ ] **Bestiary entry:** tap a slime: kills, habitats, stats, description and drops match the game's bestiary page; drop chances show only when the game shows them.
+- [x] **Bestiary grid:** (verified on Thor) People → Bestiary shows portraits in the game's order, silhouettes for unfound creatures and "Found X of Y" matching the game's bestiary.
+- [x] **Bestiary filters:** (verified on Thor) Enemies, Bosses, Critters, Town and Found each narrow the grid.
+- [x] **Bestiary entry:** (verified on Thor) tap a slime: kills, habitats, stats, description and drops match the game's bestiary page; drop chances show only when the game shows them.
+- [x] **Details text:** (verified on Thor) after a Recipes page, an item's Details text is plain, with no link underlining.
+- [ ] **Touch scrolling:** drag a list (People, Nearby, Shop, Recipes, Bestiary) with a finger; the row you started on is not selected and the list stays where you left it. A tap still selects, and tapping a flicking list only stops it.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)

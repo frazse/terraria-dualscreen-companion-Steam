@@ -815,6 +815,59 @@ public:
     void reset() { inspected=-1; trashConfirm=-1; cancelMove(); setItems({}); updateActions(); update(); }
 };
 
+// With a touch scroller, the finger that lands to start a scroll also presses
+// whatever is under it, so lists select rows while you scroll. Inside scrollable
+// areas, hold the press until the finger lifts and deliver it only if the finger
+// did not travel: a drag scrolls, a tap clicks.
+class TapFilter : public QObject {
+public:
+    using QObject::QObject;
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override {
+        if(replaying) return false;
+        const auto type=event->type();
+        if(type!=QEvent::MouseButtonPress && type!=QEvent::MouseButtonDblClick && type!=QEvent::MouseMove && type!=QEvent::MouseButtonRelease) return false;
+        auto *widget=qobject_cast<QWidget*>(obj);
+        if(!widget) return false;
+        auto *mouse=static_cast<QMouseEvent*>(event);
+        if(type==QEvent::MouseButtonPress || type==QEvent::MouseButtonDblClick) {
+            if(mouse->button()!=Qt::LeftButton) return false;
+            QWidget *area=widget;
+            while(area && !QScroller::hasScroller(area)) area=area->parentWidget();
+            if(!area) return false;
+            target=widget; local=mouse->position(); scene=mouse->scenePosition(); start=mouse->globalPosition();
+            device=mouse->pointingDevice();
+            // A tap that stops a flick only stops it.
+            dragged=QScroller::scroller(area)->state()==QScroller::Scrolling;
+            held=true;
+            return true;
+        }
+        if(!held) return false;
+        if(type==QEvent::MouseMove) {
+            if(QLineF(mouse->globalPosition(),start).length()>12) dragged=true;
+            return true;
+        }
+        if(mouse->button()!=Qt::LeftButton) return false;
+        held=false;
+        if(!dragged && target) {
+            replaying=true;
+            QMouseEvent press(QEvent::MouseButtonPress,local,scene,start,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier,device);
+            QCoreApplication::sendEvent(target,&press);
+            if(target) {
+                QMouseEvent release(QEvent::MouseButtonRelease,local,scene,start,Qt::LeftButton,Qt::NoButton,Qt::NoModifier,device);
+                QCoreApplication::sendEvent(target,&release);
+            }
+            replaying=false;
+        }
+        return true;
+    }
+private:
+    QPointer<QWidget> target;
+    QPointF local, scene, start;
+    const QPointingDevice *device=nullptr;
+    bool held=false, dragged=false, replaying=false;
+};
+
 class Panel : public QWidget {
     QString token;
     QByteArray patchSignature;
@@ -2664,6 +2717,8 @@ public:
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    TapFilter tapFilter;
+    app.installEventFilter(&tapFilter);
     QCommandLineParser parser;
     parser.addHelpOption();
     parser.addOption({"port", "UDP loopback port", "port"});
@@ -2714,6 +2769,26 @@ int main(int argc, char **argv)
         int beforeReset=view.requestPayload().value("seq").toInt();
         view.reset();
         if(view.requestPayload().value("seq").toInt()<=beforeReset) return 9;
+        // Touch scrolling: a drag must not select the row it started on, a tap must.
+        QListWidget list;
+        for(int i=0;i<40;++i) list.addItem(QString("Row %1").arg(i));
+        list.resize(200,200); list.show();
+        QScroller::grabGesture(list.viewport(),QScroller::TouchGesture);
+        const QPointF row=list.visualItemRect(list.item(1)).center();
+        const auto mouse=[&](QEvent::Type type,QPointF at,Qt::MouseButtons buttons){
+            QMouseEvent event(type,at,list.viewport()->mapToGlobal(at),type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,buttons,Qt::NoModifier);
+            QCoreApplication::sendEvent(list.viewport(),&event);
+        };
+        mouse(QEvent::MouseButtonPress,row,Qt::LeftButton);
+        if(list.currentRow()!=-1) return 12;
+        mouse(QEvent::MouseMove,row+QPointF(0,60),Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,row+QPointF(0,60),Qt::NoButton);
+        if(list.currentRow()!=-1) return 13;
+        int clicked=-1;
+        QObject::connect(&list,&QListWidget::itemClicked,[&](QListWidgetItem *item){clicked=list.row(item);});
+        mouse(QEvent::MouseButtonPress,row,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,row,Qt::NoButton);
+        if(list.currentRow()!=1 || clicked!=1) return 14;
         return 0;
     }
     bool ok;
