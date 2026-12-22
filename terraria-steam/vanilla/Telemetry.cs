@@ -1552,6 +1552,7 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "chest_store") { StoreInChest(player, obj); continue; }
                     if (Str(kind) == "chest_action") { ChestAction(player, obj); continue; }
                     if (Str(kind) == "item_action") { ItemAction(player, obj); continue; }
+                    if (Str(kind) == "map_tile") { SendMapTile(obj); continue; }
                     if (Str(kind) == "pause") { SetPause(Bool(obj["on"])); nextItems = 0; continue; }
                     if (Str(kind) == "inventory_trash")
                     {
@@ -1686,6 +1687,81 @@ namespace TerrariaDSVanilla
             return reused;
         }
 
+        // Town NPC heads and boss icons, chosen the way the game's own map chooses them.
+        private static long nextMapNpcs;
+        private static MethodInfo townHead, bossHead, mapTownieVisible;
+        private static bool mapNpcsUnsupported;
+
+        private static void SendMapNpcs()
+        {
+            if (mapNpcsUnsupported) return;
+            try
+            {
+                var npcs = Static("npc") as Array;
+                if (npcs == null || npcs.Length == 0) return;
+                var npcType = npcs.GetValue(0).GetType();
+                if (bossHead == null)
+                {
+                    var game = npcType.Assembly;
+                    townHead = game.GetType("Terraria.GameContent.TownNPCProfiles")?.GetMethod("GetHeadIndexSafe", Flags, null, new[] { npcType }, null);
+                    bossHead = npcType.GetMethod("GetBossHeadTextureIndex", Flags, null, Type.EmptyTypes, null);
+                    mapTownieVisible = main.GetMethod("DrawNPCMapIcon_CanBeSeen_Townie", Flags, null, new[] { npcType }, null);
+                    if (townHead == null || bossHead == null) throw new MissingMemberException("NPC map head routines");
+                }
+                var list = new List<object>();
+                var seenBosses = new HashSet<int>();
+                int limit = Math.Min(npcs.Length, Int(Static("maxNPCs")) > 0 ? Int(Static("maxNPCs")) : npcs.Length);
+                for (int i = 0; i < limit && list.Count < 80; i++)
+                {
+                    var npc = npcs.GetValue(i);
+                    if (!Bool(Read(npc, "active"))) continue;
+                    var center = Read(npc, "Center");
+                    int x = (int)(Convert.ToSingle(Read(center, "X")) / 16f), y = (int)(Convert.ToSingle(Read(center, "Y")) / 16f);
+                    if (Bool(Read(npc, "townNPC")) && (mapTownieVisible == null || Bool(mapTownieVisible.Invoke(null, new[] { npc }))))
+                    {
+                        int head = Int(townHead.Invoke(null, new[] { npc }));
+                        if (head > 0) list.Add(new { kind = "town", head, x, y, name = Str(Read(npc, "GivenOrTypeName")) });
+                    }
+                    int boss = Int(bossHead.Invoke(npc, null));
+                    if (boss < 0) continue;
+                    // Worm segments share one health pool through realLife.
+                    int owner = Int(Read(npc, "realLife"));
+                    var healthNpc = owner >= 0 && owner < npcs.Length ? npcs.GetValue(owner) : npc;
+                    if (!seenBosses.Add(owner >= 0 ? owner : i)) continue;
+                    list.Add(new { kind = "boss", head = boss, x, y, name = Str(Read(healthNpc, "FullName")),
+                        life = Int(Read(healthNpc, "life")), lifeMax = Int(Read(healthNpc, "lifeMax")) });
+                }
+                SendPacket(new { version = 1, kind = "map_npcs", token, npcs = list });
+            }
+            catch (Exception ex)
+            {
+                mapNpcsUnsupported = true;
+                log("Map NPC icons disabled: " + (ex.InnerException ?? ex).Message);
+            }
+        }
+
+        // Long-press on the panel map: the explored tile's map legend name, as the game's map hover shows it.
+        private static MethodInfo mapLegendName;
+        private static void SendMapTile(Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), x = Int(request["x"]), y = Int(request["y"]);
+            if (id <= 0) return;
+            var map = Static("Map");
+            string name = "";
+            bool explored = false;
+            if (map != null && x >= 0 && y >= 0 && x < Int(Static("maxTilesX")) && y < Int(Static("maxTilesY")))
+            {
+                if (mapLegendName == null)
+                    mapLegendName = main.Assembly.GetType("Terraria.Lang")?.GetMethod("GetMapObjectName", Flags, null, new[] { typeof(int) }, null);
+                var indexer = map.GetType().GetProperties(Flags).FirstOrDefault(p => p.GetIndexParameters().Length == 2);
+                var tile = indexer?.GetValue(map, new object[] { x, y });
+                explored = Int(Read(tile, "Light")) > 0;
+                int type = Int(Read(tile, "Type"));
+                if (explored && type > 0 && mapLegendName != null) name = Str(mapLegendName.Invoke(null, new object[] { type }));
+            }
+            SendPacket(new { version = 1, kind = "map_tile", token, requestId = id, x, y, explored, name });
+        }
+
         private static void TrySendMap(int px, int py, long now)
         {
             if (!mapEnabled || mapUnsupported) return;
@@ -1699,6 +1775,7 @@ namespace TerrariaDSVanilla
                 mapPlayerX = px; mapPlayerY = py;
                 // Marker is independent of the map artwork.
                 SendPacket(new { version = 1, kind = "map_pos", token, playerX = px, playerY = py });
+                if (now >= nextMapNpcs) { nextMapNpcs = now + 1000; SendMapNpcs(); }
                 if (mapPixel == null) mapPixel = MakeMapReader(map.GetType());
                 if (mapFrame != null && !ReferenceEquals(mapFrame.Map, map)) { mapFrame = null; mapJob = null; }
                 int overviewStep = Math.Max((worldWidth + MapWidth - 1) / MapWidth,

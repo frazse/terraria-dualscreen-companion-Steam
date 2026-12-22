@@ -44,6 +44,23 @@ class MapView : public QWidget {
     QList<QPoint> marks;
     int selectedMark=-1;
     bool marking=false;
+    struct MapNpc { bool boss; int head,x,y,life,lifeMax; QString name; };
+    QList<MapNpc> npcs;
+    QString hint;
+    QElapsedTimer hintAge;
+    QTimer longPress;
+    QPointF pressPos;
+    int npcAt(QPointF pos) const {
+        if(worldW<=0) return -1;
+        const QRectF target=drawnRect();
+        int best=-1; qreal bestDistance=16;
+        for(int i=0;i<npcs.size();++i) {
+            const QPointF delta=toScreen(QPointF(npcs[i].x,npcs[i].y),target)-pos;
+            const qreal distance=std::hypot(delta.x(),delta.y());
+            if(distance<bestDistance) { best=i; bestDistance=distance; }
+        }
+        return best;
+    }
     // Map rectangle as currently drawn, including an unfinished drag or pinch.
     QRectF drawnRect() const {
         QRectF target=targetRect();
@@ -88,7 +105,35 @@ class MapView : public QWidget {
         if(onInfo) onInfo("Updating map…");
     }
 public:
-    MapView() { grabGesture(Qt::PinchGesture); }
+    MapView() {
+        grabGesture(Qt::PinchGesture);
+        longPress.setSingleShot(true); longPress.setInterval(600);
+        // Holding still on an explored spot asks the game for that block's map name.
+        connect(&longPress,&QTimer::timeout,this,[this]{
+            const QRect target=targetRect();
+            if(!dragging || target.isEmpty() || worldW<=0 || !onTileQuery) return;
+            dragging=false; resetTransform();
+            onTileQuery(QPoint(qBound(0,originX+int((pressPos.x()-target.x())*spanX/target.width()),worldW-1),
+                               qBound(0,originY+int((pressPos.y()-target.y())*spanY/target.height()),worldH-1)));
+            showHint("Looking up block…");
+        });
+    }
+    std::function<void(QPoint)> onTileQuery;
+    std::function<QImage(bool,int)> headIcon;
+    void showHint(const QString &text) {
+        hint=text; hintAge.restart();
+        updateInfo(); update();
+        QTimer::singleShot(4100,this,[this]{ if(hintAge.isValid() && hintAge.elapsed()>=4000) { hint.clear(); updateInfo(); } });
+    }
+    void setNpcs(const QJsonArray &list) {
+        npcs.clear();
+        for(const auto value:list) {
+            const auto o=value.toObject();
+            npcs.append({o.value("kind").toString()=="boss",o.value("head").toInt(),o.value("x").toInt(),o.value("y").toInt(),
+                         o.value("life").toInt(),o.value("lifeMax").toInt(),o.value("name").toString()});
+        }
+        if(active) update();
+    }
     std::function<void()> onRequest;
     std::function<void(const QString&)> onInfo;
     std::function<void(QPoint)> onMark;
@@ -119,7 +164,7 @@ public:
         return QString("W%1 %2").arg(selectedMark+1).arg(parts.isEmpty()?"here":parts.join(", "));
     }
     void reset() {
-        map=QImage(); worldW=worldH=spanX=spanY=0; if(active || sequence>0) ++sequence; mode=desiredMode="overview"; desiredStep=2;
+        map=QImage(); worldW=worldH=spanX=spanY=0; npcs.clear(); hint.clear(); if(active || sequence>0) ++sequence; mode=desiredMode="overview"; desiredStep=2;
         generation=-1; patchCount=0; receivedPatches.clear();
         dragging=false; pinching=false; resetTransform();
         if(onInfo) onInfo("Waiting for explored map…");
@@ -144,6 +189,7 @@ public:
             info+=QString(" • detail %1%").arg(100*receivedPatches.size()/patchCount);
         if(worldW>0) info+=QString(" • X %1 / Y %2").arg(playerX).arg(playerY);
         if(worldW>0 && marking) info="Tap the map to place a waypoint";
+        else if(!hint.isEmpty() && hintAge.isValid() && hintAge.elapsed()<4000) info=hint;
         else if(worldW>0 && selectedMark>=0) info+=" • "+waypointText();
         onInfo(worldW<=0?"Local map preview":info);
     }
@@ -258,14 +304,17 @@ protected:
     }
     void mousePressEvent(QMouseEvent *e) override {
         if(pinching || e->button()!=Qt::LeftButton || worldW<=0 || !targetRect().contains(e->position().toPoint())) return;
-        resetTransform(); dragging=true; dragStart=e->position(); e->accept();
+        resetTransform(); dragging=true; dragStart=e->position(); pressPos=e->position(); e->accept();
+        if(!marking) longPress.start();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
         if(!dragging) return;
+        if(QLineF(e->position(),pressPos).length()>=8) longPress.stop();
         if(mode!="overview") dragOffset=e->position()-dragStart;
         update(); e->accept();
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
+        longPress.stop();
         if(!dragging || e->button()!=Qt::LeftButton) return;
         dragging=false;
         QPointF delta=e->position()-dragStart;
@@ -275,6 +324,7 @@ protected:
         const double ty=double(spanY)/target.height();
         const bool tap=std::hypot(delta.x(),delta.y())<8;
         const int hit=tap && !marking ? markAt(e->position()) : -1;
+        const int npcHit=tap && !marking && hit<0 ? npcAt(e->position()) : -1;
         if(tap && marking) {
             resetTransform();
             if(target.contains(e->position().toPoint()) && onMark)
@@ -283,6 +333,10 @@ protected:
         } else if(hit>=0) {
             resetTransform();
             selectWaypoint(hit==selectedMark ? -1 : hit);
+        } else if(npcHit>=0) {
+            resetTransform();
+            const auto &npc=npcs[npcHit];
+            showHint(npc.boss && npc.lifeMax>0 ? QString("%1 • %2 / %3 life").arg(npc.name).arg(npc.life).arg(npc.lifeMax) : npc.name);
         } else if(tap && mode=="overview") {
             QPoint center(originX+int((e->position().x()-target.x())*tx),
                 originY+int((e->position().y()-target.y())*ty));
@@ -310,12 +364,37 @@ protected:
         }
         const QRectF target=drawnRect();
         p.drawImage(target,map);
+        if(worldW>0) paintNpcs(p,target);
         if(worldW>0) paintMarks(p,target);
         QPointF fraction=worldW>0?QPointF(double(playerX-originX)/spanX,double(playerY-originY)/spanY):
             QPointF((marker.x()+0.5)/map.width(),(marker.y()+0.5)/map.height());
         if(fraction.x()>=0 && fraction.y()>=0 && fraction.x()<1 && fraction.y()<1) {
             QPointF loc(target.x()+fraction.x()*target.width(),target.y()+fraction.y()*target.height());
             p.setPen(QPen(Qt::black,3)); p.setBrush(QColor("#f3de87")); p.drawEllipse(loc,6,6);
+        }
+    }
+    // Town NPC heads and boss icons from the game's textures; bosses get a health bar.
+    void paintNpcs(QPainter &p,const QRectF &target) {
+        const QRectF bounds=rect();
+        for(const auto &npc:npcs) {
+            const QPointF loc=toScreen(QPointF(npc.x,npc.y),target);
+            if(!bounds.contains(loc)) continue;
+            const QImage icon=headIcon ? headIcon(npc.boss,npc.head) : QImage();
+            const qreal size=npc.boss ? 26 : 22;
+            QRectF box(0,0,size,size); box.moveCenter(loc);
+            if(!icon.isNull()) {
+                const QSizeF scaled=QSizeF(icon.size()).scaled(box.size(),Qt::KeepAspectRatio);
+                QRectF dest(QPointF(),scaled); dest.moveCenter(loc);
+                p.drawImage(dest,icon);
+            } else {
+                p.setPen(QPen(Qt::black,2)); p.setBrush(npc.boss?QColor("#d9534f"):QColor("#9fd36f"));
+                p.drawEllipse(loc,6,6);
+            }
+            if(npc.boss && npc.lifeMax>0) {
+                const QRectF bar(box.left(),box.bottom()+1,box.width(),4);
+                p.fillRect(bar,QColor(0,0,0,200));
+                p.fillRect(QRectF(bar.left(),bar.top(),bar.width()*qBound(0.0,double(npc.life)/npc.lifeMax,1.0),bar.height()),QColor("#d9534f"));
+            }
         }
     }
     // Waypoints outside the view are drawn as arrows on the edge, pointing at them.
@@ -739,6 +818,7 @@ class Panel : public QWidget {
     bool craftControl=false;
     QJsonArray shownRecipes;
     QString worldKey;
+    int tileRequest=0;
     QPushButton *markButton=nullptr, *markHere=nullptr, *markDelete=nullptr;
     // Waypoints live only in the panel, one list per world, in waypoints.json.
     static QString waypointFile() {
@@ -1477,6 +1557,18 @@ public:
             saveWaypoints();
         });
         map->onMark=[this](QPoint tile){addWaypoint(tile);};
+        map->headIcon=[this](bool boss,int head){
+            const QString key=QString(boss?"NPC_Head_Boss_%1":"NPC_Head_%1").arg(head);
+            if(auto *cached=icons.object(key)) return *cached;
+            const QImage image=readTerrariaTexture(QDir(images).filePath(key+".xnb"));
+            icons.insert(key,new QImage(image),qMax(256,int(image.sizeInBytes())));
+            return image;
+        };
+        map->onTileQuery=[this](QPoint tile){
+            if(!gamePort) return;
+            auto request=QJsonObject{{"version",1},{"kind","map_tile"},{"token",token},{"requestId",++tileRequest},{"x",tile.x()},{"y",tile.y()}};
+            socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+        };
         map->onMarksChanged=[this]{updateMarkButtons();};
         mapLayout->addLayout(markControls);
         mapLayout->addWidget(map,1);
@@ -1582,6 +1674,13 @@ public:
                 else if (connected && obj.value("kind").toString() == "map") map->accept(obj);
                 else if (connected && obj.value("kind").toString() == "map_patch") map->acceptPatch(obj);
                 else if (connected && obj.value("kind").toString() == "map_pos") map->position(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="map_npcs")
+                    map->setNpcs(obj.value("npcs").toArray());
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="map_tile") {
+                    if(obj.value("requestId").toInt()==tileRequest)
+                        map->showHint(!obj.value("explored").toBool() ? "Unexplored" :
+                            obj.value("name").toString().isEmpty() ? "Nothing named here" : obj.value("name").toString());
+                }
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="item_details")
                     showItemDetails(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="hotbar_result")

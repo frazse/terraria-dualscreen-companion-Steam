@@ -91,6 +91,10 @@ Tap the health or mana bar to switch to the game's classic hearts and stars, inc
 
 **Pause** opens the game's in-game settings window, which pauses single-player like the Esc menu. It closes any open chest or NPC dialog, as the game does. **Resume** closes it again and restores the inventory to how it was. If the panel stops responding for five seconds, the bridge closes the window it opened. Info readings, hearts and stars, and pause were verified on the CachyOS Linux client.
 
+## Map NPCs, bosses and block names
+
+The Map tab shows town NPC heads and boss icons from the game's own textures, chosen with the same routines the game's map uses. Bosses get a health bar; worm bosses share one bar. Tap a head to see the NPC's name, or a boss for its name and life. Hold a finger still on the map for about half a second to see the name of the explored block there, as the game's map hover shows it. Unexplored spots say so. The NPC list is sent about once a second, only while the Map tab is open.
+
 ## Map waypoints
 
 The Map tab can mark up to 30 waypoints per world. Waypoints need no launch option and do not change the game or the save. **Mark here** drops one at the player's position. To place one anywhere on the map, tap **Mark** and then tap the map. Tap a waypoint to select it. The line under the map shows how far it is from the player in tiles, for example "W2 379 east, 81 up". Waypoints outside the current view appear as arrows on the edge of the map. **Delete** removes the selected waypoint. Waypoints are stored in `~/.local/share/terrariads-panel/waypoints.json`, keyed by the world's unique ID, so worlds with the same name stay separate. Marking, distances, deleting and keeping waypoints across a restart were verified on the CachyOS Linux client.
@@ -123,14 +127,13 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. Map: town NPC heads, boss icons with health, and long-press block names.
-2. Equipment: accessory, armour and wing visibility toggles, pet and light toggles, loadout switching, and ending buffs from the buff row.
-3. Crafting: a Guide lookup of what makes and uses an item, banner claiming, and hold-to-repeat crafting.
-4. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
-5. Chat with an on-screen keyboard, emotes, and the bestiary.
-6. Inventory drag and drop, edge gestures and reforge percentages in the item window.
-7. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
-8. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
+1. Equipment: accessory, armour and wing visibility toggles, pet and light toggles, loadout switching, and ending buffs from the buff row.
+2. Crafting: a Guide lookup of what makes and uses an item, banner claiming, and hold-to-repeat crafting.
+3. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
+4. Chat with an on-screen keyboard, emotes, and the bestiary.
+5. Inventory drag and drop, edge gestures and reforge percentages in the item window.
+6. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
+7. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 
