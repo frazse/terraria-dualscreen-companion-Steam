@@ -64,7 +64,7 @@ With the same option, the empty cell under the ammo column shows the game's tras
 
 ### Chests and personal storage
 
-With the same option, opening a chest, Piggy Bank, Safe, Defender's Forge or Void Vault in the game shows a **Chest** tab on the panel and switches to it. The tab hides again when the container closes. **Loot all**, **Deposit all**, **Quick stack** and **Restock** call the game's own container buttons. Tap a container item and **Take** to move it to the inventory, as the game's shift-click does. While a container is open, Inventory shows **Store** in place of **Trash**. It places the item the way the game's shift-click does, filling existing stacks first. Favorited items stay where they are. Very large containers are shown without scrolling, so slots become small.
+With the same option, opening a chest, Piggy Bank, Safe, Defender's Forge or Void Vault in the game shows a **Chest** tab on the panel and switches to it. The tab hides again when the container closes. **Loot all**, **Deposit all**, **Quick stack** and **Restock** call the game's own container buttons. Tap a container item and **Take** to move it to the inventory, as the game's shift-click does. While a container is open, Inventory shows **Store** in place of **Trash**. It places the item the way the game's shift-click does, filling existing stacks first. Favorited items stay where they are. Very large containers are shown without scrolling, so slots become small. Chest transfers and container buttons were verified on the CachyOS Linux client.
 
 ## Diagnostics
 
