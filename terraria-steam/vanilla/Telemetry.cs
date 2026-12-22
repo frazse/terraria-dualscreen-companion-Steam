@@ -213,22 +213,26 @@ namespace TerrariaDSVanilla
             }
         }
 
-        private sealed class Buff { public int type; public string name; }
+        private sealed class Buff { public int type; public string name; public int index; public bool removable; }
 
         private static List<Buff> Buffs(object player)
         {
             var active = Read(player, "buffType") as int[];
             var result = new List<Buff>();
             if (active == null) return result;
-            foreach (int id in active)
+            var debuff = Static("debuff") as bool[];
+            for (int index = 0; index < active.Length; index++)
             {
+                int id = active[index];
                 if (id <= 0) continue;
                 if (!BuffNames.TryGetValue(id, out string name))
                 {
                     name = buffName == null ? "Buff " + id : Str(buffName.Invoke(null, new object[] { id }));
                     BuffNames[id] = name;
                 }
-                result.Add(new Buff { type = id, name = name });
+                // The game's right-click removal refuses debuffs and two special buffs.
+                bool removable = removeBuff != null && (debuff == null || id >= debuff.Length || !debuff[id]) && id != 60 && id != 151;
+                result.Add(new Buff { type = id, name = name, index = index, removable = removable });
             }
             return result;
         }
@@ -736,6 +740,85 @@ namespace TerrariaDSVanilla
             return limit == null ? 44 : Int(limit);
         }
 
+        // Equipment extras: the game's accessory visibility ticks, pet and light toggles,
+        // loadout switching and buff right-click removal.
+        private static MethodInfo togglePet, toggleLight, switchLoadout, removeBuff;
+        private static FieldInfo hiddenAccessories;
+
+        private static void ConfigureEquipmentExtras(Assembly game)
+        {
+            var playerType = game.GetType("Terraria.Player");
+            togglePet = playerType?.GetMethod("TogglePet", Flags, null, Type.EmptyTypes, null);
+            toggleLight = playerType?.GetMethod("ToggleLight", Flags, null, Type.EmptyTypes, null);
+            switchLoadout = playerType?.GetMethod("TrySwitchingLoadout", Flags, null, new[] { typeof(int) }, null);
+            removeBuff = main.GetMethod("TryRemovingBuff", Flags, null, new[] { typeof(int), typeof(int) }, null);
+            hiddenAccessories = playerType?.GetField("hideVisibleAccessory", Flags);
+            if (hiddenAccessories != null && hiddenAccessories.FieldType != typeof(bool[])) hiddenAccessories = null;
+            log("Equipment extras: " + string.Join(", ", new[] { hiddenAccessories != null ? "visibility" : null,
+                togglePet != null ? "pet" : null, toggleLight != null ? "light" : null,
+                switchLoadout != null ? "loadouts" : null, removeBuff != null ? "buffs" : null }.Where(n => n != null)));
+        }
+
+        private static void WriteEquipmentExtras(object player, Dictionary<string, object> payload)
+        {
+            if (!equipControl) return;
+            if (hiddenAccessories != null) payload["hiddenAccessories"] = hiddenAccessories.GetValue(player);
+            var misc = Read(player, "miscEquips") as Array;
+            var hideMisc = Read(player, "hideMisc");
+            if (misc != null && misc.Length > 1 && hideMisc != null && togglePet != null && toggleLight != null)
+            {
+                var bit = hideMisc.GetType().GetProperties(Flags).FirstOrDefault(p => p.GetIndexParameters().Length == 1);
+                payload["pet"] = IsAir(misc.GetValue(0)) ? "none" : Bool(bit?.GetValue(hideMisc, new object[] { 0 })) ? "hidden" : "shown";
+                payload["light"] = IsAir(misc.GetValue(1)) ? "none" : Bool(bit?.GetValue(hideMisc, new object[] { 1 })) ? "hidden" : "shown";
+            }
+            var loadouts = Read(player, "Loadouts") as Array;
+            if (switchLoadout != null && loadouts != null)
+            {
+                payload["loadout"] = Int(Read(player, "CurrentLoadoutIndex"));
+                payload["loadouts"] = loadouts.Length;
+            }
+        }
+
+        private static void EquipmentExtra(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]);
+            string action = Str(request["action"]);
+            if (!equipControl || id <= 0) return;
+            string reason = InventoryBusy(player, Read(player, "inventory") as Array);
+            if (reason == null)
+            {
+                if (action == "visibility" && hiddenAccessories != null)
+                {
+                    // The game offers the visibility tick only on accessory slots.
+                    int slot = Int(request["slot"]);
+                    var hidden = (bool[])hiddenAccessories.GetValue(player);
+                    if (slot < 3 || slot >= hidden.Length) reason = "slot";
+                    else hidden[slot] = !hidden[slot];
+                }
+                else if (action == "pet" && togglePet != null) togglePet.Invoke(player, null);
+                else if (action == "light" && toggleLight != null) toggleLight.Invoke(player, null);
+                else if (action == "loadout" && switchLoadout != null)
+                {
+                    int before = Int(Read(player, "CurrentLoadoutIndex"));
+                    switchLoadout.Invoke(player, new object[] { Int(request["index"]) });
+                    if (Int(Read(player, "CurrentLoadoutIndex")) == before) reason = "rules";
+                }
+                else if (action == "buff" && removeBuff != null)
+                {
+                    int index = Int(request["index"]), type = Int(request["type"]);
+                    var buffs = Read(player, "buffType") as int[];
+                    if (buffs == null || index < 0 || index >= buffs.Length || buffs[index] != type) reason = "changed";
+                    else
+                    {
+                        removeBuff.Invoke(null, new object[] { index, type });
+                        if (buffs[index] == type && Int((Read(player, "buffTime") as int[])?[index] ?? 0) > 0) reason = "rules";
+                    }
+                }
+                else reason = "slot";
+            }
+            InventoryResult(id, action, reason);
+        }
+
         private static MethodInfo swapEquip, canSwapEquip, getItem, itemSpace;
         private static PropertyInfo canTakeItem;
         private static object quickTransfer;
@@ -765,6 +848,7 @@ namespace TerrariaDSVanilla
             quickTransfer = settings.GetValue(null);
             equipControl = true;
             log("Equipment control enabled");
+            ConfigureEquipmentExtras(game);
             ConfigureChests(game);
             ConfigureCrafting(game);
         }
@@ -1552,6 +1636,7 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "chest_store") { StoreInChest(player, obj); continue; }
                     if (Str(kind) == "chest_action") { ChestAction(player, obj); continue; }
                     if (Str(kind) == "item_action") { ItemAction(player, obj); continue; }
+                    if (Str(kind) == "equipment_extra") { EquipmentExtra(player, obj); continue; }
                     if (Str(kind) == "map_tile") { SendMapTile(obj); continue; }
                     if (Str(kind) == "pause") { SetPause(Bool(obj["on"])); nextItems = 0; continue; }
                     if (Str(kind) == "inventory_trash")
@@ -2093,6 +2178,7 @@ namespace TerrariaDSVanilla
                     if (trashField != null)
                         Trash.Write(payload, "trash", new[] { trashField.GetValue(player) }, animations, full);
                     WriteContainer(player, payload, animations, full);
+                    WriteEquipmentExtras(player, payload);
                     if (full) nextFullItems = now + 3000;
                 }
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Encode(payload));

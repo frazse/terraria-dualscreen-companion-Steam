@@ -480,7 +480,9 @@ class ItemGrid : public QWidget {
     int chestSize=0;
     bool inv() const { return !equipment && !chest; }
     int selected=-1, inspected=-1, moveFrom=-1, moveType=0, trashConfirm=-1;
-    QPushButton *details, *hold, *move, *equip, *trash, *store, *sort;
+    QPushButton *details, *hold, *move, *equip, *trash, *store, *sort, *visibility;
+    QList<bool> hiddenAccessories;
+    bool accessoryHidden(int slot) const { return slot>=0 && slot<hiddenAccessories.size() && hiddenAccessories[slot]; }
     bool hotbarControl=false, inventoryControl=false, equipControl=false, trashControl=false, storeControl=false, sortControl=false;
     static constexpr int TrashSlot=59;
     QHash<int,QJsonObject> items;
@@ -555,8 +557,11 @@ private:
             items.contains(inspected) && !favorite);
         // The game's own inventory sort; shown while no item is selected.
         sort->setVisible(!moving && sortControl && inv() && !items.contains(inspected));
+        // The game's visibility tick exists on accessory slots only.
+        visibility->setVisible(equipment && equipControl && inspected>=3 && inspected<10 && inspected<hiddenAccessories.size());
+        visibility->setText(accessoryHidden(inspected) ? "Show" : "Hide");
         int right=width()-4;
-        for(auto *button:{details,hold,move,equip,trash,store,sort}) {
+        for(auto *button:{details,hold,move,equip,trash,store,sort,visibility}) {
             if(button->isHidden()) continue;
             const int w=qMax(64,button->sizeHint().width());
             button->setGeometry(right-w,height()-34,w,30);
@@ -642,6 +647,11 @@ protected:
                     p.setPen(QColor("#ffe77f"));
                     p.drawText(textArea,Qt::AlignLeft|Qt::AlignTop,"★");
                 }
+                if(equipment && accessoryHidden(slot)) {
+                    p.fillRect(cell.adjusted(1,1,-1,-1),QColor(18,24,29,150));
+                    p.setPen(QColor("#a7bac1"));
+                    p.drawText(textArea,Qt::AlignLeft|Qt::AlignBottom,"hidden");
+                }
             }
         }
         const auto item=items.value(moveFrom>=0 ? moveFrom : inspected);
@@ -654,7 +664,7 @@ protected:
             if(item.value("favorite").toBool()) detail+=" ★";
         }
         int available=width()-12;
-        for(auto *button:{details,hold,move,equip,trash,store,sort}) if(!button->isHidden()) available=qMin(available,button->x()-12);
+        for(auto *button:{details,hold,move,equip,trash,store,sort,visibility}) if(!button->isHidden()) available=qMin(available,button->x()-12);
         available=qMax(0,available);
         p.drawText(QRect(6,height()-34,available,30),Qt::AlignVCenter,
             fontMetrics().elidedText(detail,Qt::ElideRight,available));
@@ -667,6 +677,7 @@ public:
     std::function<void(int,int,int)> onTrash;
     std::function<void(int,int)> onStore, onTake;
     std::function<void()> onSort;
+    std::function<void(int)> onVisibility;
     ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {
         details=new QPushButton("Details",this);
         hold=new QPushButton("Hold item",this);
@@ -675,6 +686,8 @@ public:
         trash=new QPushButton("Trash",this);
         store=new QPushButton("Store",this);
         sort=new QPushButton("Sort",this);
+        visibility=new QPushButton("Hide",this); visibility->hide();
+        connect(visibility,&QPushButton::clicked,this,[this]{ if(onVisibility && inspected>=3 && inspected<10) onVisibility(inspected); });
         details->hide(); hold->hide(); move->hide(); equip->hide(); trash->hide(); store->hide(); sort->hide();
         connect(sort,&QPushButton::clicked,this,[this]{ if(sortControl && onSort) onSort(); });
         connect(store,&QPushButton::clicked,this,[this]{
@@ -725,6 +738,7 @@ public:
                 onDetails(chest ? "chest" : equipment ? (inspected>=20 ? "dye" : "armor") : "inventory",item,label(inspected));
         });
     }
+    bool equipControlEnabled() const { return equipControl; }
     void setHotbarControl(bool value) {
         if(hotbarControl==value) return;
         hotbarControl=value;
@@ -737,6 +751,13 @@ public:
         if(chestSize==size) return;
         chestSize=size;
         if(inspected>=size) inspected=-1;
+        updateActions(); update();
+    }
+    void setHiddenAccessories(const QJsonArray &list) {
+        QList<bool> next;
+        for(const auto value:list) next<<value.toBool();
+        if(next==hiddenAccessories) return;
+        hiddenAccessories=next;
         updateActions(); update();
     }
     void setSortControl(bool value) {
@@ -964,6 +985,30 @@ class Panel : public QWidget {
     int inspectionRequest=0;
     QSet<QString> itemActions;
     HeartsView *hearts=nullptr;
+    QPushButton *petButton=nullptr, *lightButton=nullptr, *endBuff=nullptr;
+    QList<QPushButton*> loadoutButtons;
+    QJsonObject selectedBuff;
+    void equipmentExtra(QJsonObject request) {
+        request.insert("kind","equipment_extra");
+        sendInventoryRequest(request);
+    }
+    void updateEquipmentExtras(const QJsonObject &obj) {
+        if(obj.contains("hiddenAccessories")) gear->setHiddenAccessories(obj.value("hiddenAccessories").toArray());
+        const auto toggle=[](QPushButton *button,const QJsonValue &value,const QString &name){
+            const QString state=value.toString();
+            button->setVisible(!state.isEmpty() && state!="none");
+            button->setText(name+(state=="hidden" ? ": off" : ": on"));
+        };
+        if(obj.contains("pet")) toggle(petButton,obj.value("pet"),"Pet");
+        if(obj.contains("light")) toggle(lightButton,obj.value("light"),"Light");
+        if(obj.contains("loadouts")) {
+            const int count=obj.value("loadouts").toInt(), current=obj.value("loadout").toInt();
+            for(int i=0;i<loadoutButtons.size();++i) {
+                loadoutButtons[i]->setVisible(i<count);
+                loadoutButtons[i]->setChecked(i==current);
+            }
+        }
+    }
     QWidget *vitalsBars=nullptr;
     QScrollArea *infoStrip=nullptr;
     QHBoxLayout *infoLayout=nullptr;
@@ -1223,6 +1268,8 @@ class Panel : public QWidget {
                 : action=="loot" ? "Looted all" : action=="deposit" ? "Deposited all"
                 : action=="stack" ? "Quick stacked" : action=="restock" ? "Restocked"
                 : action=="sort" || action=="chest_sort" ? "Sorted" : action=="favorite" ? "Favourite changed"
+                : action=="visibility" ? "Visibility changed" : action=="pet" ? "Pet toggled" : action=="light" ? "Light pet toggled"
+                : action=="loadout" ? "Loadout switched" : action=="buff" ? "Buff ended"
                 : action=="split" ? "Stack split" : action=="drop" ? "Dropped" : action=="use" ? "Done"
                 : action=="craft" ? (obj.value("onCursor").toBool() ? "Crafted; no room, the item is on the cursor" : "Crafted")
                 : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
@@ -1233,6 +1280,8 @@ class Panel : public QWidget {
             : reason=="fulllife" ? "Life is already full" : reason=="fullmana" ? "Mana is already full"
             : reason=="buffsfull" ? "No room for another buff"
             : reason=="rules" && action=="use" ? "Terraria cannot use that item now"
+            : reason=="rules" && action=="loadout" ? "Cannot switch loadouts right now"
+            : reason=="rules" && action=="buff" ? "Terraria kept that buff"
             : reason=="single" ? "A single item cannot be split"
             : reason=="locked" ? "Terraria could not open it (a lock box needs its key)"
             : reason=="favorite" ? (action=="trash" ? "Favorited items cannot be trashed" : action=="drop" ? "Favorited items cannot be dropped" : "Favorited items stay in place")
@@ -1289,12 +1338,14 @@ class Panel : public QWidget {
         }
         if(details==shownBuffs) return;
         shownBuffs=details;
-        while(buffLayout->count()>1) {
+        // The hint label and End buff button stay as the last two entries.
+        while(buffLayout->count()>2) {
             auto *item=buffLayout->takeAt(0);
             delete item->widget();
             delete item;
         }
         buffHint->setText(details.isEmpty() ? "No active buffs" : "Tap a buff");
+        selectedBuff={}; endBuff->hide();
         for(auto value:details) {
             const auto buff=value.toObject();
             const auto name=buff.value("name").toString();
@@ -1305,8 +1356,11 @@ class Panel : public QWidget {
             button->setMinimumSize(32,32);
             if(image.isNull()) button->setText(name);
             else { button->setIcon(QPixmap::fromImage(image)); button->setIconSize(QSize(24,24)); }
-            connect(button,&QToolButton::clicked,buffHint,[this,name]{buffHint->setText(name);});
-            buffLayout->insertWidget(buffLayout->count()-1,button);
+            connect(button,&QToolButton::clicked,buffHint,[this,name,buff]{
+                buffHint->setText(name); selectedBuff=buff;
+                endBuff->setVisible(buff.value("removable").toBool() && gear->equipControlEnabled());
+            });
+            buffLayout->insertWidget(buffLayout->count()-2,button);
         }
     }
     static void setBar(QProgressBar *bar, const QJsonObject &obj, const char* current,
@@ -1373,6 +1427,7 @@ class Panel : public QWidget {
         if(obj.contains("equipment")) gearData=obj.value("equipment").toArray();
         if(obj.contains("dyes")) dyeData=obj.value("dyes").toArray();
         if(obj.contains("trash")) trashData=obj.value("trash").toArray();
+        updateEquipmentExtras(obj);
         const bool chestControl=obj.value("chestControl").toBool();
         setOpenChest(chestControl ? obj.value("chestId").toInt(-1) : -1);
         chestGrid->setStoreControl(chestControl && openChest!=-1);
@@ -1414,7 +1469,7 @@ public:
         setWindowTitle("Terraria Dual Screen Steam");
         resize(620,540);
         setFont(QFont("Sans Serif", 12));
-        setStyleSheet("QWidget{background:#1b2229;color:#edf1f3;} QTabBar::tab{padding:10px 14px;background:#282f38;} QTabBar::tab:selected{background:#36564b;} QProgressBar{border:1px solid #53606a;border-radius:4px;text-align:center;min-height:26px;} QProgressBar#hp::chunk{background:#9e4f54;} QProgressBar#mana::chunk{background:#466ba1;}");
+        setStyleSheet("QWidget{background:#1b2229;color:#edf1f3;} QTabBar::tab{padding:10px 14px;background:#282f38;} QTabBar::tab:selected{background:#36564b;} QPushButton:checked{background:#36564b;border:1px solid #6fbf9a;} QProgressBar{border:1px solid #53606a;border-radius:4px;text-align:center;min-height:26px;} QProgressBar#hp::chunk{background:#9e4f54;} QProgressBar#mana::chunk{background:#466ba1;}");
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(10,10,10,10);
         layout->setSpacing(6);
@@ -1467,6 +1522,13 @@ public:
         buffHint=new QLabel("No active buffs");
         buffHint->setTextFormat(Qt::PlainText);
         buffLayout->addWidget(buffHint,1);
+        endBuff=new QPushButton("End buff"); endBuff->hide();
+        connect(endBuff,&QPushButton::clicked,this,[this]{
+            if(selectedBuff.isEmpty()) return;
+            equipmentExtra({{"action","buff"},{"index",selectedBuff.value("index")},{"type",selectedBuff.value("type")}});
+            endBuff->hide();
+        });
+        buffLayout->addWidget(endBuff);
         buffStrip->setWidget(buffContent);
         layout->addWidget(buffStrip);
         infoStrip=new QScrollArea;
@@ -1577,7 +1639,28 @@ public:
         map->onInfo=[mapInfo](const QString &info){mapInfo->setText(info);};
         mapLayout->addWidget(mapInfo);
         tabs->addTab(inventory, "Inventory");
-        tabs->addTab(gear, "Equipment");
+        auto *gearPage=new QWidget;
+        auto *gearLayout=new QVBoxLayout(gearPage);
+        gearLayout->setContentsMargins(0,0,0,0); gearLayout->setSpacing(4);
+        auto *gearButtons=new QHBoxLayout;
+        petButton=new QPushButton("Pet"); lightButton=new QPushButton("Light");
+        for(auto *button:{petButton,lightButton}) { button->setMinimumHeight(34); button->hide(); gearButtons->addWidget(button); }
+        connect(petButton,&QPushButton::clicked,this,[this]{equipmentExtra({{"action","pet"}});});
+        connect(lightButton,&QPushButton::clicked,this,[this]{equipmentExtra({{"action","light"}});});
+        gearButtons->addStretch(1);
+        for(int i=0;i<3;++i) {
+            auto *button=new QPushButton(QString("Loadout %1").arg(i+1));
+            button->setCheckable(true); button->setMinimumHeight(34); button->hide();
+            connect(button,&QPushButton::clicked,this,[this,i,button]{
+                button->setChecked(!button->isChecked());
+                equipmentExtra({{"action","loadout"},{"index",i}});
+            });
+            loadoutButtons<<button; gearButtons->addWidget(button);
+        }
+        gearLayout->addLayout(gearButtons);
+        gearLayout->addWidget(gear,1);
+        gear->onVisibility=[this](int slot){equipmentExtra({{"action","visibility"},{"slot",slot}});};
+        tabs->addTab(gearPage, "Equipment");
         tabs->addTab(mapPage, "Map");
         tabs->addTab(chestPage, "Chest");
         craftPage=new QWidget;
@@ -1702,6 +1785,8 @@ public:
                 inventory->setEquipControl(false); gear->setEquipControl(false); inventory->setTrashControl(false);
                 itemActions.clear(); inventory->setSortControl(false); chestSort->hide();
                 pauseAvailable=false; pauseButton->hide(); refreshInfo({});
+                petButton->hide(); lightButton->hide(); for(auto *button:loadoutButtons) button->hide();
+                gear->setHiddenAccessories({});
                 setOpenChest(-1); chestGrid->setStoreControl(false);
                 craftControl=false; tabs->setTabVisible(tabs->indexOf(craftPage),false);
                 recipeList->clear(); shownRecipes={}; updateCraftButtons();

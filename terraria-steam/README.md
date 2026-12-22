@@ -70,6 +70,10 @@ With the same option, opening a chest, Piggy Bank, Safe, Defender's Forge or Voi
 
 With the same option, a **Craft** tab lists the recipes you can make now and how many times. It uses the game's own recipe checks for materials, nearby crafting stations, liquids and biomes. It includes the open container, and nearby chests when the game's craft-from-nearby-chests setting is on. Select a recipe and tap **Craft 1**, **Craft 10** or **Craft all**. The bridge calls the game's crafting routine in quick-craft mode, so results go straight to the inventory. If the inventory has no room, the remainder stays on the cursor and the status line says so. The list is scanned only while the Craft tab is open, refreshes every two seconds and shows at most 400 recipes. **Details** shows the selected recipe's ingredients with the amounts you own, including recipe groups such as "Any Wood". It also shows the required crafting stations and the result's description. **Keys** opens an on-screen keypad for **Search recipes**. Filtering happens on the panel, and the panel never takes keyboard focus from the game. Crafting, recipe Details and keypad search were verified on the CachyOS Linux client.
 
+### Accessory visibility, pets, loadouts and buffs
+
+With the same option, selecting an accessory on the Equipment tab shows **Hide** / **Show**, the game's visibility tick for that slot. Hidden accessories are marked on the grid. As on PC, armour slots have no visibility tick, and wings are covered because they are accessories. When a pet or light pet is equipped, **Pet** and **Light** buttons above the grid run the game's pet and light toggles. **Loadout 1–3** switch equipment loadouts through the game's loadout routine; the current one is highlighted, and the game refuses a switch while an item is in use. Tap a buff, then **End buff** to remove it with the game's buff right-click routine. Debuffs cannot be ended, as in the game.
+
 ### Sort, favourite, split, drop and use
 
 With the same option, **Sort** appears under the inventory grid while no item is selected. It runs the game's own inventory sort, which leaves the hotbar, coins, ammo and favourites in place. The Chest tab gets a **Sort** button that runs the game's container sort. The item **Details** page for an inventory slot has an action row:
@@ -127,13 +131,12 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. Equipment: accessory, armour and wing visibility toggles, pet and light toggles, loadout switching, and ending buffs from the buff row.
-2. Crafting: a Guide lookup of what makes and uses an item, banner claiming, and hold-to-repeat crafting.
-3. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
-4. Chat with an on-screen keyboard, emotes, and the bestiary.
-5. Inventory drag and drop, edge gestures and reforge percentages in the item window.
-6. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
-7. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
+1. Crafting: a Guide lookup of what makes and uses an item, banner claiming, and hold-to-repeat crafting.
+2. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
+3. Chat with an on-screen keyboard, emotes, and the bestiary.
+4. Inventory drag and drop, edge gestures and reforge percentages in the item window.
+5. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
+6. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 
