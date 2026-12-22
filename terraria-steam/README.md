@@ -78,6 +78,14 @@ With the same option, selecting an accessory on the Equipment tab shows **Hide**
 
 With the same option, the details page of any item or recipe has a **Recipes** button. It lists the recipes that make the item and the recipes that use it, with item icons, ingredients and crafting stations, like the Guide's lookup. Tap a listed item to look up its own recipes. It matches ingredients with the game's own test, so recipe groups such as "Any Wood" count. Up to 40 and 60 entries are listed. **Banners** on the Craft tab lists the kill banners you have earned and not yet claimed. **Claim 1** and **Claim all** use the game's claim request. As if the inventory were closed, claimed banners go straight to the player rather than onto the cursor. Holding **Craft 1** repeats it, like holding the game's craft button. The recipe lookup was verified on the CachyOS Linux client. Banner claiming and the corrected hold-to-repeat still need a live check.
 
+### People, nearby NPCs and shops
+
+With the same option, a **People** tab lists the world's town NPCs with their head icons. It shows whether each one is homeless, travels without a house, or where their home is from where you stand. Stand inside a room and tap **Check room here** to run the game's own housing check. The room is outlined on the game screen as usual, and the panel shows what the game says, such as a missing light source. Select an NPC and tap **Move in here** to assign them that room, or **Move out** to make them homeless. Both use the game's housing menu routines.
+
+When a town NPC is close enough to talk to, as the game's right-click allows, a **Nearby** tab appears. Select the NPC and tap **Talk** to start the conversation, as a right-click does. A conversation started in the game also brings the tab forward. The tab shows what the NPC says and the conversation's own buttons, read from the game's list: Shop, Happiness, Heal with its price, Quest, Close and the rest. Buttons that need the game's own window, such as the Tinkerer's reforge or the Guide's crafting slot, open that window on the game screen.
+
+While a shop is open, the tab lists its stock with prices and your savings across the inventory and banks. **Buy 1** pays the game's price and puts the item straight into the inventory rather than onto the cursor; holding it repeats. Inventory's **Trash** button becomes **Sell**, the game's shift-click sale, which also lets you buy the item back from the shop. Favourites and coins cannot be sold. None of this has been checked in the real game yet.
+
 ### Sort, favourite, split, drop and use
 
 With the same option, **Sort** appears under the inventory grid while no item is selected. It runs the game's own inventory sort, which leaves the hotbar, coins, ammo and favourites in place. The Chest tab gets a **Sort** button that runs the game's container sort. The item **Details** page for an inventory slot has an action row:
@@ -135,11 +143,11 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. People and Nearby tabs: town NPC housing checks and move-in, talking to nearby NPCs and their shops.
-2. Chat with an on-screen keyboard, emotes, and the bestiary.
-3. Inventory drag and drop, edge gestures and reforge percentages in the item window.
-4. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
-5. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
+1. Chat with an on-screen keyboard, emotes, and the bestiary.
+2. Inventory drag and drop, edge gestures and reforge percentages in the item window.
+3. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
+4. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
+5. Hiding the game's own conversation and shop windows on the top screen while the panel shows them.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 

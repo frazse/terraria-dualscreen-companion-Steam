@@ -15,7 +15,7 @@ using System.Web.Script.Serialization;
 
 namespace TerrariaDSVanilla
 {
-    public static class Telemetry
+    public static partial class Telemetry
     {
         private static readonly BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic |
             BindingFlags.Static | BindingFlags.Instance | BindingFlags.FlattenHierarchy;
@@ -851,6 +851,7 @@ namespace TerrariaDSVanilla
             ConfigureEquipmentExtras(game);
             ConfigureChests(game);
             ConfigureCrafting(game);
+            ConfigureTown(game);
         }
 
         private static Func<object, object, bool> recipeAvailable;
@@ -1759,6 +1760,11 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "item_action") { ItemAction(player, obj); continue; }
                     if (Str(kind) == "equipment_extra") { EquipmentExtra(player, obj); continue; }
                     if (Str(kind) == "map_tile") { SendMapTile(obj); continue; }
+                    if (Str(kind) == "people_list") { SendPeople(obj); continue; }
+                    if (Str(kind) == "housing") { Housing(player, obj); continue; }
+                    if (Str(kind) == "talk") { Talk(player, obj); continue; }
+                    if (Str(kind) == "shop_buy") { ShopBuy(player, obj); continue; }
+                    if (Str(kind) == "shop_sell") { ShopSell(player, obj); continue; }
                     if (Str(kind) == "pause") { SetPause(Bool(obj["on"])); nextItems = 0; continue; }
                     if (Str(kind) == "inventory_trash")
                     {
@@ -2302,6 +2308,8 @@ namespace TerrariaDSVanilla
                     WriteEquipmentExtras(player, payload);
                     if (full) nextFullItems = now + 3000;
                 }
+                // Conversations change with every button, so they go in each state packet.
+                WriteTown(player, payload);
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Encode(payload));
                 if (bytes.Length <= 60000)
                 {

@@ -154,14 +154,17 @@ public:
         if(onMarksChanged) onMarksChanged();
         updateInfo(); update();
     }
-    // Direction and distance from the player to the selected waypoint, in tiles.
-    QString waypointText() const {
-        if(selectedMark<0 || selectedMark>=marks.size()) return {};
-        const QPoint delta=marks[selectedMark]-QPoint(playerX,playerY);
+    // Direction and distance in tiles, for example "379 east, 81 up".
+    static QString directionText(QPoint delta) {
         QStringList parts;
         if(delta.x()) parts<<QString("%1 %2").arg(qAbs(delta.x())).arg(delta.x()>0?"east":"west");
         if(delta.y()) parts<<QString("%1 %2").arg(qAbs(delta.y())).arg(delta.y()>0?"down":"up");
-        return QString("W%1 %2").arg(selectedMark+1).arg(parts.isEmpty()?"here":parts.join(", "));
+        return parts.isEmpty() ? "here" : parts.join(", ");
+    }
+    // Direction and distance from the player to the selected waypoint, in tiles.
+    QString waypointText() const {
+        if(selectedMark<0 || selectedMark>=marks.size()) return {};
+        return QString("W%1 %2").arg(selectedMark+1).arg(directionText(marks[selectedMark]-QPoint(playerX,playerY)));
     }
     void reset() {
         map=QImage(); worldW=worldH=spanX=spanY=0; npcs.clear(); hint.clear(); if(active || sequence>0) ++sequence; mode=desiredMode="overview"; desiredStep=2;
@@ -765,6 +768,9 @@ public:
         sortControl=value;
         updateActions(); update();
     }
+    void setStoreText(const QString &text) {
+        if(store->text()!=text) { store->setText(text); updateActions(); }
+    }
     void setStoreControl(bool value) {
         if(storeControl==value) return;
         storeControl=value;
@@ -1002,7 +1008,7 @@ class Panel : public QWidget {
         const bool wasOpen=openChest!=-1;
         openChest=id; chestData={}; chestSize=0; chestName.clear();
         chestGrid->reset(); chestGrid->setChestSize(0);
-        inventory->setStoreControl(id!=-1);
+        updateStoreMode();
         const int index=tabs->indexOf(chestPage);
         tabs->setTabVisible(index,id!=-1);
         if(id!=-1) {
@@ -1385,6 +1391,7 @@ class Panel : public QWidget {
                 : action=="visibility" ? "Visibility changed" : action=="pet" ? "Pet toggled" : action=="light" ? "Light pet toggled"
                 : action=="loadout" ? "Loadout switched" : action=="buff" ? "Buff ended" : action=="banner" ? "Banner claimed"
                 : action=="split" ? "Stack split" : action=="drop" ? "Dropped" : action=="use" ? "Done"
+                : action=="talk" ? "Done" : action=="buy" ? "Bought" : action=="sell" ? "Sold"
                 : action=="craft" ? (obj.value("onCursor").toBool() ? "Crafted; no room, the item is on the cursor" : "Crafted")
                 : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
             : reason=="full" ? (action=="split" ? "No empty slot for the split stack" : "No room in the inventory")
@@ -1399,6 +1406,10 @@ class Panel : public QWidget {
             : reason=="single" ? "A single item cannot be split"
             : reason=="locked" ? "Terraria could not open it (a lock box needs its key)"
             : reason=="favorite" ? (action=="trash" ? "Favorited items cannot be trashed" : action=="drop" ? "Favorited items cannot be dropped" : "Favorited items stay in place")
+            : reason=="money" ? "Not enough money"
+            : reason=="far" ? "Too far away to talk"
+            : reason=="closed" && (action=="talk" || action=="buy" || action=="sell") ? "The conversation has ended"
+            : reason=="rules" && action=="sell" ? "The shop will not buy that"
             : reason=="closed" ? "The container is closed"
             : reason=="missing" ? "Missing materials or crafting station"
             : reason=="chestfull" ? "The container is full"
@@ -1542,6 +1553,7 @@ class Panel : public QWidget {
         if(obj.contains("dyes")) dyeData=obj.value("dyes").toArray();
         if(obj.contains("trash")) trashData=obj.value("trash").toArray();
         updateEquipmentExtras(obj);
+        updateTown(obj);
         const bool chestControl=obj.value("chestControl").toBool();
         setOpenChest(chestControl ? obj.value("chestId").toInt(-1) : -1);
         chestGrid->setStoreControl(chestControl && openChest!=-1);
@@ -1576,6 +1588,308 @@ class Panel : public QWidget {
         location->setText(where);
         refreshBuffs(obj);
     }
+    // Town NPCs: the People list with housing, nearby NPCs, conversations and shops.
+    QWidget *peoplePage=nullptr, *nearbyPage=nullptr, *nearbyPick=nullptr, *talkView=nullptr, *shopView=nullptr;
+    QListWidget *peopleList=nullptr, *nearbyList=nullptr, *shopList=nullptr;
+    QLabel *housingResult=nullptr, *talkName=nullptr, *talkText=nullptr, *shopMoney=nullptr;
+    QScrollArea *talkScroll=nullptr;
+    QPushButton *checkRoom=nullptr, *moveIn=nullptr, *moveOut=nullptr, *talkButton=nullptr, *buyOne=nullptr;
+    QGridLayout *talkButtons=nullptr;
+    QTimer peopleRefresh;
+    int peopleRequest=0, housingRequest=0, talkingTo=-1, shopIndex=0;
+    bool townControl=false;
+    QPoint playerTile;
+    QJsonArray shownPeople, shownNearby, shownTalkButtons, shownShop;
+    // Chat text carries the game's colour and item tags; the panel shows the words only.
+    static QString plainChat(QString text) {
+        static const QRegularExpression colour(R"(\[c/[0-9A-Fa-f]+:([^\]]*)\])");
+        static const QRegularExpression tag(R"(\[[a-z](?:/[^:\]]*)?:[^\]]*\])");
+        text.replace(colour,"\\1");
+        text.remove(tag);
+        return text.trimmed();
+    }
+    static QString coinText(qint64 copper) {
+        if(copper<=0) return "free";
+        QStringList parts;
+        const std::pair<qint64,const char*> coins[]{{1000000,"platinum"},{10000,"gold"},{100,"silver"},{1,"copper"}};
+        for(const auto &[value,name]:coins) if(copper>=value) { parts<<QString("%1 %2").arg(copper/value).arg(name); copper%=value; }
+        return parts.join(" ");
+    }
+    QIcon headIcon(int head) {
+        if(head<=0 || !map->headIcon) return {};
+        const QImage image=map->headIcon(false,head);
+        return image.isNull() ? QIcon() : QIcon(QPixmap::fromImage(image));
+    }
+    void updateStoreMode() {
+        inventory->setStoreControl(openChest!=-1 || shopIndex>0);
+        inventory->setStoreText(shopIndex>0 && openChest==-1 ? "Sell" : "Store");
+    }
+    void storeOrSell(int slot, int type) {
+        if(shopIndex>0 && openChest==-1) sendInventoryRequest({{"kind","shop_sell"},{"slot",slot},{"type",type}});
+        else chestRequest("chest_store",{{"slot",slot},{"type",type}});
+    }
+    void sendTownRequest(QJsonObject request, int &counter) {
+        if(!gamePort) return;
+        request.insert("version",1); request.insert("token",token); request.insert("requestId",++counter);
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+    }
+    void requestPeople() {
+        if(townControl && peoplePage->isVisible()) sendTownRequest({{"kind","people_list"}},peopleRequest);
+    }
+    void showPeople(const QJsonObject &obj) {
+        if(obj.value("requestId").toInt()!=peopleRequest) return;
+        const auto people=obj.value("people").toArray();
+        if(people==shownPeople) return;
+        shownPeople=people;
+        const int keep=peopleList->currentItem() ? peopleList->currentItem()->data(Qt::UserRole).toInt() : -1;
+        const QSignalBlocker quiet(peopleList);
+        peopleList->clear();
+        for(const auto value:people) {
+            const auto npc=value.toObject();
+            QString line=npc.value("name").toString();
+            if(npc.value("role").toString()!=line) line+="  ·  "+npc.value("role").toString();
+            line+="\n"+QString(npc.value("wanders").toBool() ? "Travels, never takes a house"
+                : npc.value("homeless").toBool() ? "Homeless"
+                : "Home "+MapView::directionText(QPoint(npc.value("homeX").toInt(),npc.value("homeY").toInt())-playerTile));
+            auto *row=new QListWidgetItem(headIcon(npc.value("head").toInt()),line);
+            row->setData(Qt::UserRole,npc.value("npc").toInt());
+            row->setData(Qt::UserRole+1,npc);
+            if(npc.value("homeless").toBool() && !npc.value("wanders").toBool()) row->setForeground(QColor("#f3de87"));
+            peopleList->addItem(row);
+            if(npc.value("npc").toInt()==keep) peopleList->setCurrentItem(row);
+        }
+        if(people.isEmpty()) housingResult->setText("No town NPCs live in this world yet. Build a house to attract one.");
+        updatePeopleButtons();
+    }
+    void updatePeopleButtons() {
+        const auto npc=peopleList->currentItem() ? peopleList->currentItem()->data(Qt::UserRole+1).toJsonObject() : QJsonObject();
+        checkRoom->setEnabled(townControl);
+        moveIn->setEnabled(townControl && !npc.isEmpty() && !npc.value("wanders").toBool());
+        moveOut->setEnabled(townControl && !npc.isEmpty() && !npc.value("homeless").toBool() && !npc.value("wanders").toBool());
+    }
+    void housing(const QString &action) {
+        QJsonObject request{{"kind","housing"},{"action",action}};
+        if(action!="check") {
+            const auto npc=peopleList->currentItem() ? peopleList->currentItem()->data(Qt::UserRole+1).toJsonObject() : QJsonObject();
+            if(npc.isEmpty()) return;
+            request.insert("npc",npc.value("npc")); request.insert("type",npc.value("type"));
+            housingResult->setProperty("npcName",npc.value("name").toString());
+        }
+        housingResult->setText(action=="check" ? "Checking the room you are standing in…" : "Asking Terraria…");
+        sendTownRequest(request,housingRequest);
+    }
+    void showHousing(const QJsonObject &obj) {
+        if(obj.value("requestId").toInt()!=housingRequest) return;
+        const QString action=obj.value("action").toString(), name=housingResult->property("npcName").toString();
+        QStringList lines;
+        for(const auto value:obj.value("lines").toArray()) { const QString line=plainChat(value.toString()); if(!line.isEmpty()) lines<<line; }
+        QString text;
+        if(action=="check") text=lines.isEmpty() ? "Terraria gave no answer for this spot." : lines.join("\n");
+        else if(obj.value("ok").toBool()) text=action=="move" ? name+" moved in here." : name+" moved out and is now homeless.";
+        else if(obj.value("reason").toString()=="changed") text="That NPC is gone or changed. Pick them again.";
+        else text=(action=="move" ? name+" cannot move in here." : name+" could not move out.")+(lines.isEmpty() ? "" : "\n"+lines.join("\n"));
+        housingResult->setText(text);
+        requestPeople();
+    }
+    void talk(const QString &action, QJsonObject request={}) {
+        request.insert("kind","talk"); request.insert("action",action);
+        sendInventoryRequest(request);
+    }
+    void updateTown(const QJsonObject &obj) {
+        if(obj.contains("tileX")) playerTile=QPoint(obj.value("tileX").toInt(),obj.value("tileY").toInt());
+        const bool control=obj.value("townControl").toBool();
+        if(control!=townControl) {
+            townControl=control;
+            tabs->setTabVisible(tabs->indexOf(peoplePage),control);
+            if(!control) shownPeople={};
+            updatePeopleButtons();
+        }
+        const auto nearby=obj.value("nearby").toArray();
+        const auto conversation=obj.value("talk").toObject();
+        const int talker=conversation.isEmpty() ? -1 : conversation.value("npc").toInt();
+        const int index=tabs->indexOf(nearbyPage);
+        const bool wasVisible=tabs->isTabVisible(index);
+        tabs->setTabVisible(index,control && (!nearby.isEmpty() || talker>=0));
+        if(!tabs->isTabVisible(index) && wasVisible && tabs->currentWidget()==nearbyPage) tabs->setCurrentWidget(inventory);
+        // A conversation started in the game brings its tab forward, as a chest does.
+        if(talker>=0 && talker!=talkingTo) tabs->setCurrentWidget(nearbyPage);
+        talkingTo=talker;
+        if(nearby!=shownNearby) {
+            shownNearby=nearby;
+            const int keep=nearbyList->currentItem() ? nearbyList->currentItem()->data(Qt::UserRole).toInt() : -1;
+            const QSignalBlocker quiet(nearbyList);
+            nearbyList->clear();
+            for(const auto value:nearby) {
+                const auto npc=value.toObject();
+                QString line=npc.value("name").toString();
+                if(npc.value("role").toString()!=line) line+="  ·  "+npc.value("role").toString();
+                auto *row=new QListWidgetItem(headIcon(npc.value("head").toInt()),line);
+                row->setData(Qt::UserRole,npc.value("npc").toInt());
+                row->setData(Qt::UserRole+1,npc.value("type").toInt());
+                nearbyList->addItem(row);
+                if(npc.value("npc").toInt()==keep) nearbyList->setCurrentItem(row);
+            }
+            if(!nearbyList->currentItem() && nearbyList->count()==1) nearbyList->setCurrentRow(0);
+            talkButton->setEnabled(nearbyList->currentItem()!=nullptr);
+        }
+        nearbyPick->setVisible(talker<0);
+        talkView->setVisible(talker>=0);
+        const int shop=talker>=0 ? conversation.value("shop").toInt() : 0;
+        if(shop!=shopIndex) { shopIndex=shop; updateStoreMode(); }
+        if(talker<0) { shownTalkButtons={}; shownShop={}; return; }
+        QString title=conversation.value("name").toString();
+        if(conversation.value("role").toString()!=title) title+="  ·  "+conversation.value("role").toString();
+        talkName->setText(title);
+        const QString words=plainChat(conversation.value("text").toString());
+        talkText->setText(words);
+        talkScroll->setVisible(!words.isEmpty());
+        const auto buttons=conversation.value("buttons").toArray();
+        if(buttons!=shownTalkButtons) {
+            shownTalkButtons=buttons;
+            while(auto *item=talkButtons->takeAt(0)) { delete item->widget(); delete item; }
+            int n=0;
+            for(const auto value:buttons) {
+                const auto b=value.toObject();
+                QString label=plainChat(b.value("text").toString());
+                if(b.value("coins").toInt()>0) label+=" ("+coinText(b.value("coins").toInt())+")";
+                auto *button=new QPushButton(label);
+                button->setMinimumHeight(36);
+                const int id=b.value("id").toInt(); const QString text=b.value("text").toString();
+                connect(button,&QPushButton::clicked,this,[this,id,text]{talk("button",{{"button",id},{"text",text}});});
+                talkButtons->addWidget(button,n/3,n%3);
+                ++n;
+            }
+        }
+        shopView->setVisible(shop>0);
+        if(shop<=0) { shownShop={}; return; }
+        const auto store=obj.value("shop").toObject();
+        const qint64 money=store.value("money").toVariant().toLongLong();
+        shopMoney->setText(money>=0 ? "Your money: "+coinText(money)+"  ·  To sell, pick an item in Inventory and tap Sell" : "");
+        const auto items=store.value("items").toArray();
+        if(items==shownShop) return;
+        shownShop=items;
+        const int keep=shopList->currentItem() ? shopList->currentItem()->data(Qt::UserRole).toInt() : -1;
+        const int scroll=shopList->verticalScrollBar()->value();
+        // Clearing would briefly drop the selection and release a held Buy 1.
+        const QSignalBlocker quiet(shopList);
+        shopList->clear();
+        for(const auto value:items) {
+            const auto item=value.toObject();
+            QString line=item.value("name").toString();
+            if(item.value("stack").toInt()>1) line+=QString(" (%1 left)").arg(item.value("stack").toInt());
+            line+="  ·  "+(item.value("currency").toInt()!=-1 && !item.value("priceText").toString().isEmpty()
+                ? plainChat(item.value("priceText").toString()) : coinText(item.value("price").toVariant().toLongLong()));
+            QIcon icon;
+            const QImage sprite=loadIcon("Item",item.value("type").toInt());
+            if(!sprite.isNull()) {
+                const int frames=qBound(1,item.value("frames").toInt(1),sprite.height());
+                icon=QIcon(QPixmap::fromImage(sprite.copy(0,0,sprite.width(),sprite.height()/frames)));
+            }
+            auto *row=new QListWidgetItem(icon,line);
+            row->setData(Qt::UserRole,item.value("slot").toInt());
+            row->setData(Qt::UserRole+1,item.value("type").toInt());
+            row->setForeground(ItemGrid::rarityColor(item.value("rare").toInt()));
+            shopList->addItem(row);
+            if(item.value("slot").toInt()==keep) shopList->setCurrentItem(row);
+        }
+        shopList->verticalScrollBar()->setValue(scroll);
+        buyOne->setEnabled(shopList->currentItem()!=nullptr);
+    }
+    void resetTown() {
+        townControl=false; talkingTo=-1; shopIndex=0; updateStoreMode();
+        tabs->setTabVisible(tabs->indexOf(peoplePage),false); tabs->setTabVisible(tabs->indexOf(nearbyPage),false);
+        peopleList->clear(); nearbyList->clear(); shopList->clear();
+        shownPeople={}; shownNearby={}; shownTalkButtons={}; shownShop={};
+        while(auto *item=talkButtons->takeAt(0)) { delete item->widget(); delete item; }
+        housingResult->clear();
+    }
+    QWidget *buildPeoplePage() {
+        peoplePage=new QWidget;
+        auto *layout=new QVBoxLayout(peoplePage);
+        layout->setContentsMargins(0,0,0,0); layout->setSpacing(4);
+        peopleList=new QListWidget;
+        peopleList->setIconSize(QSize(28,28));
+        peopleList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        QScroller::grabGesture(peopleList->viewport(),QScroller::TouchGesture);
+        layout->addWidget(peopleList,1);
+        auto *buttons=new QHBoxLayout;
+        checkRoom=new QPushButton("Check room here"); moveIn=new QPushButton("Move in here"); moveOut=new QPushButton("Move out");
+        for(auto *button:{checkRoom,moveIn,moveOut}) { button->setMinimumHeight(36); buttons->addWidget(button); }
+        layout->addLayout(buttons);
+        housingResult=new QLabel("Stand inside a room, then check it or move the selected NPC in.");
+        housingResult->setTextFormat(Qt::PlainText); housingResult->setWordWrap(true);
+        layout->addWidget(housingResult);
+        connect(checkRoom,&QPushButton::clicked,this,[this]{housing("check");});
+        connect(moveIn,&QPushButton::clicked,this,[this]{housing("move");});
+        connect(moveOut,&QPushButton::clicked,this,[this]{housing("evict");});
+        connect(peopleList,&QListWidget::currentItemChanged,this,[this]{updatePeopleButtons();});
+        connect(&peopleRefresh,&QTimer::timeout,this,[this]{requestPeople();});
+        updatePeopleButtons();
+        return peoplePage;
+    }
+    QWidget *buildNearbyPage() {
+        nearbyPage=new QWidget;
+        auto *layout=new QVBoxLayout(nearbyPage);
+        layout->setContentsMargins(0,0,0,0); layout->setSpacing(4);
+        nearbyPick=new QWidget;
+        auto *pick=new QVBoxLayout(nearbyPick);
+        pick->setContentsMargins(0,0,0,0);
+        auto *hint=new QLabel("Town NPCs close enough to talk to");
+        pick->addWidget(hint);
+        nearbyList=new QListWidget;
+        nearbyList->setIconSize(QSize(28,28));
+        QScroller::grabGesture(nearbyList->viewport(),QScroller::TouchGesture);
+        pick->addWidget(nearbyList,1);
+        talkButton=new QPushButton("Talk"); talkButton->setMinimumHeight(36); talkButton->setEnabled(false);
+        pick->addWidget(talkButton);
+        layout->addWidget(nearbyPick,1);
+        connect(nearbyList,&QListWidget::currentItemChanged,this,[this]{talkButton->setEnabled(nearbyList->currentItem()!=nullptr);});
+        connect(talkButton,&QPushButton::clicked,this,[this]{
+            auto *row=nearbyList->currentItem();
+            if(row) talk("start",{{"npc",row->data(Qt::UserRole).toInt()},{"type",row->data(Qt::UserRole+1).toInt()}});
+        });
+        talkView=new QWidget;
+        auto *view=new QVBoxLayout(talkView);
+        view->setContentsMargins(0,0,0,0); view->setSpacing(4);
+        talkName=new QLabel; talkName->setTextFormat(Qt::PlainText);
+        QFont bold=font(); bold.setBold(true); talkName->setFont(bold);
+        view->addWidget(talkName);
+        talkText=new QLabel; talkText->setTextFormat(Qt::PlainText); talkText->setWordWrap(true);
+        talkText->setAlignment(Qt::AlignTop|Qt::AlignLeft);
+        talkText->setStyleSheet("background:#232c34;border:1px solid #37454b;border-radius:4px;padding:6px;");
+        talkScroll=new QScrollArea;
+        talkScroll->setWidgetResizable(true); talkScroll->setFrameShape(QFrame::NoFrame);
+        talkScroll->setWidget(talkText);
+        QScroller::grabGesture(talkScroll->viewport(),QScroller::TouchGesture);
+        view->addWidget(talkScroll,1);
+        talkButtons=new QGridLayout; talkButtons->setSpacing(4);
+        view->addLayout(talkButtons);
+        shopView=new QWidget;
+        auto *shop=new QVBoxLayout(shopView);
+        shop->setContentsMargins(0,0,0,0); shop->setSpacing(4);
+        shopList=new QListWidget;
+        shopList->setIconSize(QSize(28,28));
+        shopList->setUniformItemSizes(true);
+        shopList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        QScroller::grabGesture(shopList->viewport(),QScroller::TouchGesture);
+        shop->addWidget(shopList,1);
+        shopMoney=new QLabel; shopMoney->setTextFormat(Qt::PlainText); shopMoney->setWordWrap(true);
+        shop->addWidget(shopMoney);
+        buyOne=new QPushButton("Buy 1"); buyOne->setMinimumHeight(36); buyOne->setEnabled(false);
+        // Holding Buy 1 repeats, like holding the mouse on a shop slot.
+        buyOne->setAutoRepeat(true); buyOne->setAutoRepeatDelay(500); buyOne->setAutoRepeatInterval(250);
+        shop->addWidget(buyOne);
+        shopView->hide();
+        view->addWidget(shopView,3);
+        connect(shopList,&QListWidget::currentItemChanged,this,[this]{buyOne->setEnabled(shopList->currentItem()!=nullptr);});
+        connect(buyOne,&QPushButton::clicked,this,[this]{
+            auto *row=shopList->currentItem();
+            if(row) sendInventoryRequest({{"kind","shop_buy"},{"slot",row->data(Qt::UserRole).toInt()},{"type",row->data(Qt::UserRole+1).toInt()}});
+        });
+        talkView->hide();
+        layout->addWidget(talkView,1);
+        return nearbyPage;
+    }
 protected:
     void resizeEvent(QResizeEvent *) override { if(detailsPage) detailsPage->setGeometry(rect()); }
     bool eventFilter(QObject *watched, QEvent *event) override {
@@ -1586,7 +1900,10 @@ public:
     Panel(quint16 port, QString session) : token(std::move(session)), patchSignature("TDP\x01"+token.toUtf8()) {
         setWindowTitle("Terraria Dual Screen Steam");
         resize(620,540);
-        setFont(QFont("Sans Serif", 12));
+        // Widgets built later under the style sheet take the application font, not the
+        // panel's, so the panel font is made the application font.
+        QApplication::setFont(QFont("Sans Serif", 12));
+        setFont(QApplication::font());
         setStyleSheet("QWidget{background:#1b2229;color:#edf1f3;} QTabBar::tab{padding:10px 14px;background:#282f38;} QTabBar::tab:selected{background:#36564b;} QPushButton:checked{background:#36564b;border:1px solid #6fbf9a;} QProgressBar{border:1px solid #53606a;border-radius:4px;text-align:center;min-height:26px;} QProgressBar#hp::chunk{background:#9e4f54;} QProgressBar#mana::chunk{background:#466ba1;}");
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(10,10,10,10);
@@ -1679,7 +1996,7 @@ public:
         inventory->onSort=[this]{sendInventoryRequest({{"kind","item_action"},{"action","sort"}});};
         chestGrid=new ItemGrid(false,load); chestGrid->setChestMode();
         chestGrid->onDetails=inspectSlot;
-        inventory->onStore=[this](int slot,int type){chestRequest("chest_store",{{"slot",slot},{"type",type}});};
+        inventory->onStore=[this](int slot,int type){storeOrSell(slot,type);};
         chestGrid->onTake=[this](int slot,int type){chestRequest("chest_take",{{"slot",slot},{"type",type}});};
         chestPage=new QWidget;
         auto *chestLayout=new QVBoxLayout(chestPage);
@@ -1876,6 +2193,10 @@ public:
         // Recipes are listed only while the tab is open; the game is not scanned otherwise.
         connect(&craftRefresh,&QTimer::timeout,this,[this]{ if(bannersButton->isChecked()) requestBanners(); else requestRecipes(); });
         tabs->setTabVisible(tabs->indexOf(chestPage),false);
+        tabs->addTab(buildNearbyPage(), "Nearby");
+        tabs->addTab(buildPeoplePage(), "People");
+        tabs->setTabVisible(tabs->indexOf(nearbyPage),false);
+        tabs->setTabVisible(tabs->indexOf(peoplePage),false);
         layout->addWidget(tabs, 1);
         connect(tabs,&QTabWidget::currentChanged,this,[this,mapPage](int index){
             bool mapActive=tabs->widget(index)==mapPage;
@@ -1887,6 +2208,8 @@ public:
             refreshItems();
             if(tabs->widget(index)==craftPage) { requestRecipes(); craftRefresh.start(2000); }
             else craftRefresh.stop();
+            if(tabs->widget(index)==peoplePage) { requestPeople(); peopleRefresh.start(1500); }
+            else peopleRefresh.stop();
         });
         if (!socket.bind(QHostAddress::LocalHost, port, QUdpSocket::DontShareAddress))
             throw std::runtime_error(socket.errorString().toStdString());
@@ -1923,6 +2246,10 @@ public:
                     showRecipeLookup(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="banners")
                     showBanners(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="people")
+                    showPeople(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="housing_result")
+                    showHousing(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="inventory_result")
                     moveResult(obj);
             }
@@ -1939,7 +2266,7 @@ public:
                 petButton->hide(); lightButton->hide(); for(auto *button:loadoutButtons) button->hide();
                 bannersButton->setChecked(false); bannersButton->hide(); bannerList->clear(); shownBanners={};
                 gear->setHiddenAccessories({});
-                setOpenChest(-1); chestGrid->setStoreControl(false);
+                setOpenChest(-1); chestGrid->setStoreControl(false); resetTown();
                 craftControl=false; tabs->setTabVisible(tabs->indexOf(craftPage),false);
                 recipeList->clear(); shownRecipes={}; updateCraftButtons();
                 status->setText("Waiting for single-player world...");
