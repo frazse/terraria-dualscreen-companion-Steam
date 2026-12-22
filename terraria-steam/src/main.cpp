@@ -260,9 +260,10 @@ protected:
 
 class ItemGrid : public QWidget {
     bool equipment;
-    int selected=-1, inspected=-1, moveFrom=-1, moveType=0;
-    QPushButton *details, *hold, *move, *equip;
-    bool hotbarControl=false, inventoryControl=false, equipControl=false;
+    int selected=-1, inspected=-1, moveFrom=-1, moveType=0, trashConfirm=-1;
+    QPushButton *details, *hold, *move, *equip, *trash;
+    bool hotbarControl=false, inventoryControl=false, equipControl=false, trashControl=false;
+    static constexpr int TrashSlot=59;
     QHash<int,QJsonObject> items;
     std::function<QImage(const QString&,int)> icon;
 
@@ -273,7 +274,7 @@ class ItemGrid : public QWidget {
         if(equipment) return row*10+column;
         if(column<10) return row*10+column;
         if(row<4) return (column==10 ? 50 : 54)+row;
-        return column==10 ? 58 : -1;
+        return column==10 ? 58 : TrashSlot;
     }
     QString label(int slot) const {
         if(equipment) {
@@ -284,6 +285,7 @@ class ItemGrid : public QWidget {
         if(slot<50) return QString("Inventory %1").arg(slot+1);
         if(slot<54) return QString("Coin %1").arg(slot-49);
         if(slot<58) return QString("Ammo %1").arg(slot-53);
+        if(slot==TrashSlot) return "Trash";
         return "Cursor item";
     }
     static QColor rarityColor(int rare) {
@@ -306,7 +308,8 @@ class ItemGrid : public QWidget {
         }
     }
     // The cursor slot (58) belongs to the game's mouse and is never a move endpoint.
-    static bool movable(int slot) { return slot>=0 && slot<58; }
+    // Moving to or from the trash slot swaps, so nothing is destroyed.
+    bool movable(int slot) const { return (slot>=0 && slot<58) || (slot==TrashSlot && trashControl); }
     void cancelMove() { moveFrom=-1; moveType=0; }
     void updateActions() {
         const bool moving=moveFrom>=0;
@@ -318,10 +321,15 @@ class ItemGrid : public QWidget {
         // The bridge marks inventory items the game's right-click would equip.
         equip->setVisible(!moving && equipControl && items.contains(inspected) &&
             (equipment || (movable(inspected) && items.value(inspected).value("equip").toBool())));
+        // Quick trash, as in the game: never for favorites, and it replaces the trash can's item.
+        if(trashConfirm!=inspected) trashConfirm=-1;
+        trash->setText(trashConfirm>=0 ? "Replace trash" : "Trash");
+        trash->setVisible(!moving && trashControl && !equipment && inspected>=0 && inspected<58 &&
+            items.contains(inspected) && !items.value(inspected).value("favorite").toBool());
         int right=width()-4;
-        for(auto *button:{details,hold,move,equip}) {
+        for(auto *button:{details,hold,move,equip,trash}) {
             if(button->isHidden()) continue;
-            const int w=qMax(90,button->sizeHint().width());
+            const int w=qMax(64,button->sizeHint().width());
             button->setGeometry(right-w,height()-34,w,30);
             right-=w+4;
         }
@@ -375,6 +383,10 @@ protected:
                 p.setPen(QPen(slot==moveFrom ? QColor("#6fd3ff") : slot==inspected ? QColor("#f3de87") :
                     item.isEmpty() ? QColor("#37454b") : rarity,slot==moveFrom ? 3 : slot==inspected ? 2 : 1));
                 p.drawRoundedRect(cell,4,4);
+                if(item.isEmpty() && slot==TrashSlot && trashControl) {
+                    p.setPen(QColor("#5d6d74"));
+                    p.drawText(cell,Qt::AlignCenter,fontMetrics().elidedText("Trash",Qt::ElideRight,qMax(0,cell.width()-4)));
+                }
                 if(item.isEmpty()) continue;
                 const auto sprite=icon("Item",item.value("type").toInt());
                 if(!sprite.isNull()) {
@@ -413,7 +425,7 @@ protected:
             if(item.value("favorite").toBool()) detail+=" ★";
         }
         int available=width()-12;
-        for(auto *button:{details,hold,move,equip}) if(!button->isHidden()) available=qMin(available,button->x()-12);
+        for(auto *button:{details,hold,move,equip,trash}) if(!button->isHidden()) available=qMin(available,button->x()-12);
         available=qMax(0,available);
         p.drawText(QRect(6,height()-34,available,30),Qt::AlignVCenter,
             fontMetrics().elidedText(detail,Qt::ElideRight,available));
@@ -423,12 +435,31 @@ public:
     std::function<void(int)> onHold;
     std::function<void(int,int,int,int)> onMove;
     std::function<void(const QString&,int,int)> onEquip;
+    std::function<void(int,int,int)> onTrash;
     ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {
         details=new QPushButton("Details",this);
         hold=new QPushButton("Hold item",this);
         move=new QPushButton("Move",this);
         equip=new QPushButton(equipment ? "Unequip" : "Equip",this);
-        details->hide(); hold->hide(); move->hide(); equip->hide();
+        trash=new QPushButton("Trash",this);
+        details->hide(); hold->hide(); move->hide(); equip->hide(); trash->hide();
+        connect(trash,&QPushButton::clicked,this,[this]{
+            const auto item=items.value(inspected);
+            if(!trashControl || item.isEmpty() || inspected>=58 || !onTrash) return;
+            const int trashType=items.value(TrashSlot).value("type").toInt();
+            // A second tap is required when this would destroy the item already in the trash.
+            if(trashType>0 && trashConfirm!=inspected) {
+                trashConfirm=inspected;
+                const int armed=inspected;
+                QTimer::singleShot(3000,this,[this,armed]{
+                    if(trashConfirm==armed) { trashConfirm=-1; updateActions(); update(); }
+                });
+            } else {
+                trashConfirm=-1;
+                onTrash(inspected,item.value("type").toInt(),trashType);
+            }
+            updateActions(); update();
+        });
         connect(equip,&QPushButton::clicked,this,[this]{
             const auto item=items.value(inspected);
             if(!equipControl || item.isEmpty() || !onEquip) return;
@@ -457,6 +488,12 @@ public:
         hotbarControl=value;
         updateActions(); update();
     }
+    void setTrashControl(bool value) {
+        if(trashControl==value) return;
+        trashControl=value;
+        if(!value && moveFrom==TrashSlot) cancelMove();
+        updateActions(); update();
+    }
     void setEquipControl(bool value) {
         if(equipControl==value) return;
         equipControl=value;
@@ -473,7 +510,7 @@ public:
         for(auto v:data) {
             const auto item=v.toObject();
             const int slot=item.value("slot").toInt(-1);
-            if(slot>=0 && slot<(equipment ? 20 : 59) && item.value("stack").toInt()>0) next.insert(slot,item);
+            if(slot>=0 && slot<(equipment ? 20 : 60) && item.value("stack").toInt()>0) next.insert(slot,item);
         }
         if(equipment) for(auto v:dyes) {
             const auto item=v.toObject();
@@ -487,7 +524,7 @@ public:
         updateActions();
         update();
     }
-    void reset() { inspected=-1; cancelMove(); setItems({}); updateActions(); update(); }
+    void reset() { inspected=-1; trashConfirm=-1; cancelMove(); setItems({}); updateActions(); update(); }
 };
 
 class Panel : public QWidget {
@@ -504,7 +541,7 @@ class Panel : public QWidget {
     ItemGrid *inventory, *gear;
     MapView *map;
     QTimer watchdog;
-    QJsonArray inventoryData, gearData, dyeData;
+    QJsonArray inventoryData, gearData, dyeData, trashData;
     int selected=-1;
     QLabel *location;
     bool connected=false;
@@ -582,27 +619,11 @@ class Panel : public QWidget {
     bool awaitingHotbar=false, awaitingMove=false;
     QString actionFeedback;
     QElapsedTimer actionFeedbackAge;
-    void moveItem(int from, int to, int fromType, int toType) {
+    // Inventory changes share one request slot; the bridge answers each with inventory_result.
+    void sendInventoryRequest(QJsonObject request) {
         if(!gamePort || awaitingMove) return;
         const int id=++moveRequest;
-        auto request=QJsonObject{{"version",1},{"kind","inventory_move"},{"token",token},{"requestId",id},
-            {"from",from},{"to",to},{"fromType",fromType},{"toType",toType}};
-        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
-        awaitingMove=true;
-        QTimer::singleShot(1000,this,[this,id]{
-            if(id!=moveRequest || !awaitingMove) return;
-            awaitingMove=false;
-            actionFeedback="Terraria did not confirm the move";
-            actionFeedbackAge.restart();
-        });
-    }
-    void equipItem(const QString &container, int slot, int type) {
-        if(!gamePort || awaitingMove) return;
-        const int id=++moveRequest;
-        const bool unequip=container!="inventory";
-        auto request=QJsonObject{{"version",1},{"kind",unequip ? "equipment_unequip" : "inventory_equip"},
-            {"token",token},{"requestId",id},{"slot",slot},{"type",type}};
-        if(unequip) request.insert("container",container);
+        request.insert("version",1); request.insert("token",token); request.insert("requestId",id);
         socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
         awaitingMove=true;
         QTimer::singleShot(1000,this,[this,id]{
@@ -612,13 +633,26 @@ class Panel : public QWidget {
             actionFeedbackAge.restart();
         });
     }
+    void moveItem(int from, int to, int fromType, int toType) {
+        sendInventoryRequest({{"kind","inventory_move"},{"from",from},{"to",to},{"fromType",fromType},{"toType",toType}});
+    }
+    void trashItem(int slot, int type, int trashType) {
+        sendInventoryRequest({{"kind","inventory_trash"},{"slot",slot},{"type",type},{"trashType",trashType}});
+    }
+    void equipItem(const QString &container, int slot, int type) {
+        QJsonObject request{{"kind",container=="inventory" ? "inventory_equip" : "equipment_unequip"},{"slot",slot},{"type",type}};
+        if(container!="inventory") request.insert("container",container);
+        sendInventoryRequest(request);
+    }
     void moveResult(const QJsonObject &obj) {
         if(!awaitingMove || obj.value("requestId").toInt()!=moveRequest) return;
         awaitingMove=false;
         const QString reason=obj.value("reason").toString(), action=obj.value("action").toString();
         actionFeedback=obj.value("ok").toBool() ? (action=="equip" ? "Equipped" : action=="unequip" ? "Moved to inventory"
+                : action=="trash" ? "Moved to trash"
                 : obj.value("merged").toBool() ? "Stacks combined" : "Item moved")
             : reason=="full" ? "No room in the inventory"
+            : reason=="favorite" ? "Favorited items cannot be trashed"
             : reason=="rules" && action=="equip" ? "Terraria could not equip that item"
             : reason=="busy" ? "Busy: finish using the item and empty the cursor"
             : reason=="changed" ? "Inventory changed; try again"
@@ -649,7 +683,12 @@ class Panel : public QWidget {
         actionFeedbackAge.restart();
     }
     void refreshItems() {
-        if(inventory->isVisible()) inventory->setItems(inventoryData,selected);
+        if(inventory->isVisible()) {
+            // The bridge reports the trash can separately; show it as grid slot 59.
+            QJsonArray shown=inventoryData;
+            for(const auto v:trashData) { auto item=v.toObject(); item["slot"]=59; shown.append(item); }
+            inventory->setItems(shown,selected);
+        }
         if(gear->isVisible()) gear->setItems(gearData,-1,dyeData);
     }
     void refreshBuffs(const QJsonObject &obj) {
@@ -708,6 +747,7 @@ class Panel : public QWidget {
         inventory->setInventoryControl(inventoryControl);
         const bool equipControl=obj.value("equipControl").toBool();
         inventory->setEquipControl(equipControl); gear->setEquipControl(equipControl);
+        inventory->setTrashControl(obj.value("trashControl").toBool());
         const bool showFeedback=actionFeedbackAge.isValid() && actionFeedbackAge.elapsed()<2000;
         QStringList controls;
         if(hotbarControl) controls<<"hotbar";
@@ -724,8 +764,9 @@ class Panel : public QWidget {
         if(obj.contains("inventory")) inventoryData=obj.value("inventory").toArray();
         if(obj.contains("equipment")) gearData=obj.value("equipment").toArray();
         if(obj.contains("dyes")) dyeData=obj.value("dyes").toArray();
+        if(obj.contains("trash")) trashData=obj.value("trash").toArray();
         const int nextSelected=obj.value("selected").toInt(-1);
-        if(nextSelected!=selected || obj.contains("inventory") || obj.contains("equipment") || obj.contains("dyes")) {
+        if(nextSelected!=selected || obj.contains("inventory") || obj.contains("equipment") || obj.contains("dyes") || obj.contains("trash")) {
             selected=nextSelected;
             refreshItems();
         }
@@ -795,6 +836,7 @@ public:
         inventory->onMove=[this](int from,int to,int fromType,int toType){moveItem(from,to,fromType,toType);};
         const auto equipSlot=[this](const QString &container,int slot,int type){equipItem(container,slot,type);};
         inventory->onEquip=equipSlot; gear->onEquip=equipSlot;
+        inventory->onTrash=[this](int slot,int type,int trashType){trashItem(slot,type,trashType);};
         map->onRequest=[this]{sendMapRequest();};
         auto *mapPage=new QWidget;
         auto *mapLayout=new QVBoxLayout(mapPage);
@@ -858,12 +900,12 @@ public:
                 if(detailsPage) detailsPage->hide();
                 awaitingHotbar=false; awaitingMove=false; actionFeedbackAge.invalidate();
                 inventory->setHotbarControl(false); inventory->setInventoryControl(false);
-                inventory->setEquipControl(false); gear->setEquipControl(false);
+                inventory->setEquipControl(false); gear->setEquipControl(false); inventory->setTrashControl(false);
                 status->setText("Waiting for single-player world...");
                 header->setText("Terraria Dual Screen");
                 stats->setText("Defense —"); refreshBuffs({});
                 hp->reset(); mana->reset(); inventory->reset(); gear->reset();
-                inventoryData={}; gearData={}; dyeData={}; selected=-1; location->clear(); map->reset();
+                inventoryData={}; gearData={}; dyeData={}; trashData={}; selected=-1; location->clear(); map->reset();
             }
         });
         watchdog.start(500);

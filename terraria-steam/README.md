@@ -58,6 +58,10 @@ Add `TERRARIADS_INVENTORY=1` before the launch wrapper to rearrange the inventor
 
 With the same option, Inventory shows **Equip** for items the game can equip: armour, accessories, dyes, hooks, mounts and pets. It calls the game's own right-click equip routine, which chooses the slot, swaps out the current piece and refuses duplicate accessories or locked accessory slots. Hooks, mounts and pets go to the game's misc equipment slots, which the panel does not show yet. In Equipment, tap an item and **Unequip** to return it to the inventory, as the game's shift-click does. A full inventory refuses the transfer. Equipping and unequipping an accessory were verified on the CachyOS Linux client. Armour, dyes and Thor still need verification. The launcher log records whether equipment control was enabled.
 
+### Trash
+
+With the same option, the empty cell under the ammo column shows the game's trash can. **Trash** behaves like the game's quick trash. It moves the item into the trash can and permanently replaces whatever was there before. If the trash can is occupied, the button changes to **Replace trash** and needs a second tap within three seconds. Favorited items cannot be trashed. To restore an item, tap the trash slot, tap **Move** and pick an inventory slot. Moving an item onto the trash slot swaps it with the trash can's item, so nothing is lost. Journey mode research is not triggered by trashing from the panel.
+
 ## Diagnostics
 
 ```bash
@@ -104,4 +108,4 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 ~/Games/Terraria-DS-S
 
 Enter a single-player world. Check the Inventory, Equipment, and Map tabs and use `~/.local/state/terrariads-steam/linux-probe.log` to confirm startup and the first state and explored-map packets. The vanilla Linux client averaged 55.55 FPS in one 1280×720 Eco capture on the Thor. Benchmark the Linux bridge against that client path.
 
-The [upstream Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) is the feature reference for the Steam version. Hotbar selection and inventory moves are the opt-in controls so far. Next are live verification of inventory moves, equipment changes and trash, followed by crafting, chests, waypoints, and optional top-screen HUD hiding.
+The [upstream Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) is the feature reference for the Steam version. Hotbar selection and inventory moves are the opt-in controls so far. Next are live verification of trash on desktop and of all inventory controls on Thor, followed by crafting, chests, waypoints, and optional top-screen HUD hiding.

@@ -54,6 +54,7 @@ namespace TerrariaDSVanilla
         private static readonly SlotSnapshot Inventory = new SlotSnapshot();
         private static readonly SlotSnapshot Equipment = new SlotSnapshot();
         private static readonly SlotSnapshot Dyes = new SlotSnapshot();
+        private static readonly SlotSnapshot Trash = new SlotSnapshot();
         private static readonly Dictionary<int, string> BuffNames = new Dictionary<int, string>();
         private static readonly byte[] RequestBuffer = new byte[1024];
         private const int MapWidth = 120, MapHeight = 100, DetailWidth = 480, DetailHeight = 400, PatchSize = 32;
@@ -495,7 +496,8 @@ namespace TerrariaDSVanilla
         private static MethodInfo turnToAir, fitsAmmoSlot, findRecipes;
         private static PropertyInfo isACoin;
         private static Action<object, int> setStack;
-        private const int CoinSlots = 50, AmmoSlots = 54, CursorSlot = 58;
+        private const int CoinSlots = 50, AmmoSlots = 54, CursorSlot = 58, TrashSlot = 59;
+        private static FieldInfo trashField;
 
         private static object[] DefaultArguments(MethodInfo method) =>
             method.GetParameters().Select(p => p.HasDefaultValue ? p.DefaultValue : Type.Missing).ToArray();
@@ -528,6 +530,10 @@ namespace TerrariaDSVanilla
             findRecipes = game.GetType("Terraria.Recipe")?.GetMethods(Flags).FirstOrDefault(m =>
                 m.Name == "FindRecipes" && m.IsStatic && m.GetParameters().All(p => p.IsOptional));
             turnToAir = air; fitsAmmoSlot = ammo; isACoin = coin; setStack = setter;
+            // The trash can is a separate player field; the panel shows it as virtual slot 59.
+            var trash = game.GetType("Terraria.Player")?.GetField("trashItem", Flags);
+            if (trash != null && !trash.IsStatic && !trash.IsInitOnly && trash.FieldType == itemType) trashField = trash;
+            else log("Trash control unavailable: Player.trashItem not found");
             log("Inventory control enabled" + (findRecipes == null ? " (no recipe refresh routine found)" : ""));
             ConfigureEquipment(game, itemType);
         }
@@ -614,6 +620,32 @@ namespace TerrariaDSVanilla
             InventoryResult(id, "equip", reason);
         }
 
+        // Matches the game's quick trash: the item replaces whatever the trash can held.
+        private static void TrashInventoryItem(object player, Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]), slot = Int(request["slot"]);
+            if (trashField == null || id <= 0) return;
+            var inventory = Read(player, "inventory") as Array;
+            string reason = InventoryBusy(player, inventory);
+            if (reason == null && (slot < 0 || slot >= CursorSlot)) reason = "slot";
+            if (reason == null)
+            {
+                var item = inventory.GetValue(slot);
+                var trash = trashField.GetValue(player);
+                int trashType = IsAir(trash) ? 0 : Int(Read(trash, "type"));
+                if (IsAir(item) || Int(Read(item, "type")) != Int(request["type"]) || trashType != Int(request["trashType"]))
+                    reason = "changed";
+                else if (Bool(Read(item, "favorited"))) reason = "favorite";
+                else
+                {
+                    // Move the existing object instead of cloning it; the emptied slot gets a fresh item.
+                    trashField.SetValue(player, item);
+                    inventory.SetValue(Activator.CreateInstance(item.GetType()), slot);
+                }
+            }
+            InventoryResult(id, "trash", reason);
+        }
+
         private static void UnequipItem(object player, Dictionary<string, object> request)
         {
             int id = Int(request["requestId"]), slot = Int(request["slot"]);
@@ -640,10 +672,22 @@ namespace TerrariaDSVanilla
         private static bool IsAir(object item) =>
             item == null || Int(Read(item, "type")) <= 0 || Int(Read(item, "stack")) <= 0;
 
+        private static bool ValidSlot(int slot) =>
+            (slot >= 0 && slot < CursorSlot) || (slot == TrashSlot && trashField != null);
+        private static object GetSlot(object player, Array inventory, int slot) =>
+            slot == TrashSlot ? trashField.GetValue(player) : inventory.GetValue(slot);
+        private static void SetSlot(object player, Array inventory, int slot, object item)
+        {
+            if (slot == TrashSlot) trashField.SetValue(player, item);
+            else inventory.SetValue(item, slot);
+        }
+
         // The coin and ammo columns accept only what the game's own slot rules allow.
+        // Like the game's quick trash, favorited items never go into the trash can.
         private static bool Accepts(int slot, object item)
         {
             if (IsAir(item) || slot < CoinSlots) return true;
+            if (slot == TrashSlot) return !Bool(Read(item, "favorited"));
             if (slot < AmmoSlots) return Bool(isACoin.GetValue(item, null));
             return Bool(fitsAmmoSlot.Invoke(item, null));
         }
@@ -655,13 +699,13 @@ namespace TerrariaDSVanilla
             int from = Int(request["from"]), to = Int(request["to"]);
             string reason = null;
             var inventory = Read(player, "inventory") as Array;
-            if (from == to || from < 0 || from >= CursorSlot || to < 0 || to >= CursorSlot) reason = "slot";
+            if (from == to || !ValidSlot(from) || !ValidSlot(to)) reason = "slot";
             else reason = InventoryBusy(player, inventory);
             object source = null, target = null;
             if (reason == null)
             {
-                source = inventory.GetValue(from);
-                target = inventory.GetValue(to);
+                source = GetSlot(player, inventory, from);
+                target = GetSlot(player, inventory, to);
                 int sourceType = IsAir(source) ? 0 : Int(Read(source, "type"));
                 int targetType = IsAir(target) ? 0 : Int(Read(target, "type"));
                 // The panel's view may be up to one refresh old. Refuse instead of guessing.
@@ -685,8 +729,8 @@ namespace TerrariaDSVanilla
                 else
                 {
                     // Item is a reference type; swapping array entries is how the game swaps slots.
-                    inventory.SetValue(target, from);
-                    inventory.SetValue(source, to);
+                    SetSlot(player, inventory, from, target);
+                    SetSlot(player, inventory, to, source);
                 }
             }
             InventoryResult(id, "move", reason, merged);
@@ -722,6 +766,11 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "inventory_move")
                     {
                         MoveInventoryItem(player, obj);
+                        continue;
+                    }
+                    if (Str(kind) == "inventory_trash")
+                    {
+                        TrashInventoryItem(player, obj);
                         continue;
                     }
                     if (Str(kind) == "inventory_equip")
@@ -765,7 +814,7 @@ namespace TerrariaDSVanilla
             viewActive = false;
             binaryPatches = false;
             nextItems = nextFullItems = 0;
-            Inventory.Reset(); Equipment.Reset(); Dyes.Reset(); BuffNames.Clear();
+            Inventory.Reset(); Equipment.Reset(); Dyes.Reset(); Trash.Reset(); BuffNames.Clear();
         }
 
         private static void SendPacket(object payload)
@@ -1109,7 +1158,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;
@@ -1135,6 +1184,8 @@ namespace TerrariaDSVanilla
                         equipControl ? Equippable : (Func<object, bool>)null);
                     Equipment.Write(payload, "equipment", Read(player,"armor") as Array, animations, full);
                     Dyes.Write(payload, "dyes", Read(player,"dye") as Array, animations, full);
+                    if (trashField != null)
+                        Trash.Write(payload, "trash", new[] { trashField.GetValue(player) }, animations, full);
                     if (full) nextFullItems = now + 3000;
                 }
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Encode(payload));
