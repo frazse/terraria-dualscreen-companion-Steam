@@ -72,7 +72,7 @@ With the same option, a **Craft** tab lists the recipes you can make now and how
 
 ## Map waypoints
 
-The Map tab can mark up to 30 waypoints per world. Waypoints need no launch option and do not change the game or the save. **Mark here** drops one at the player's position. To place one anywhere on the map, tap **Mark** and then tap the map. Tap a waypoint to select it. The line under the map shows how far it is from the player in tiles, for example "W2 379 east, 81 up". Waypoints outside the current view appear as arrows on the edge of the map. **Delete** removes the selected waypoint. Waypoints are stored in `~/.local/share/terrariads-panel/waypoints.json`, keyed by the world's unique ID, so worlds with the same name stay separate.
+The Map tab can mark up to 30 waypoints per world. Waypoints need no launch option and do not change the game or the save. **Mark here** drops one at the player's position. To place one anywhere on the map, tap **Mark** and then tap the map. Tap a waypoint to select it. The line under the map shows how far it is from the player in tiles, for example "W2 379 east, 81 up". Waypoints outside the current view appear as arrows on the edge of the map. **Delete** removes the selected waypoint. Waypoints are stored in `~/.local/share/terrariads-panel/waypoints.json`, keyed by the world's unique ID, so worlds with the same name stay separate. Marking, distances, deleting and keeping waypoints across a restart were verified on the CachyOS Linux client.
 
 
 ```bash
