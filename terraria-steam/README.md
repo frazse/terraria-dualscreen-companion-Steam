@@ -68,7 +68,7 @@ With the same option, opening a chest, Piggy Bank, Safe, Defender's Forge or Voi
 
 ### Crafting
 
-With the same option, a **Craft** tab lists the recipes you can make now and how many times. It uses the game's own recipe checks for materials, nearby crafting stations, liquids and biomes. It includes the open container, and nearby chests when the game's craft-from-nearby-chests setting is on. Select a recipe and tap **Craft 1**, **Craft 10** or **Craft all**. The bridge calls the game's crafting routine in quick-craft mode, so results go straight to the inventory. If the inventory has no room, the remainder stays on the cursor and the status line says so. The list is scanned only while the Craft tab is open, refreshes every two seconds and shows at most 400 recipes. Ingredient lists and search are planned.
+With the same option, a **Craft** tab lists the recipes you can make now and how many times. It uses the game's own recipe checks for materials, nearby crafting stations, liquids and biomes. It includes the open container, and nearby chests when the game's craft-from-nearby-chests setting is on. Select a recipe and tap **Craft 1**, **Craft 10** or **Craft all**. The bridge calls the game's crafting routine in quick-craft mode, so results go straight to the inventory. If the inventory has no room, the remainder stays on the cursor and the status line says so. The list is scanned only while the Craft tab is open, refreshes every two seconds and shows at most 400 recipes. Ingredient lists and search are planned. Crafting was verified on the CachyOS Linux client.
 
 ## Diagnostics
 
@@ -116,4 +116,4 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 ~/Games/Terraria-DS-S
 
 Enter a single-player world. Check the Inventory, Equipment, and Map tabs and use `~/.local/state/terrariads-steam/linux-probe.log` to confirm startup and the first state and explored-map packets. The vanilla Linux client averaged 55.55 FPS in one 1280×720 Eco capture on the Thor. Benchmark the Linux bridge against that client path.
 
-The [upstream Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) is the feature reference for the Steam version. Hotbar selection plus inventory, equipment, trash, chest and crafting controls are opt-in. Next are live verification of crafting and of all inventory controls on Thor, followed by recipe ingredients, waypoints, and optional top-screen HUD hiding.
+The [upstream Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) is the feature reference for the Steam version. Hotbar selection plus inventory, equipment, trash, chest and crafting controls are opt-in. Next are verification of all inventory controls on Thor, followed by recipe ingredients, waypoints, and optional top-screen HUD hiding.
