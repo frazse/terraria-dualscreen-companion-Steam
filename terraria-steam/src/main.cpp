@@ -775,6 +775,7 @@ protected:
         if(!dragging) {
             if(QLineF(e->position(),pressPos).length()<14 || !canDrag(pressSlot)) return;
             dragging=true; inspected=pressSlot; trashConfirm=-1;
+            if(onDragStart) onDragStart();
             updateActions();
         }
         const int slot=slotAtPoint(e->position());
@@ -928,6 +929,7 @@ public:
     std::function<QString(QPointF)> tabAt;
     // Item window actions by name ("drop", "favorite", "use", "split"), for gestures.
     std::function<void(const QString&,int,int)> onItemAction;
+    std::function<void()> onDragStart;
     void setItemActions(const QSet<QString> &next) { actions=next; }
     std::function<void(const QString&)> onTabHover;
     QPointF slotCenterForTest(int slot) const {
@@ -1074,6 +1076,72 @@ public:
         update();
     }
     void reset() { inspected=-1; trashConfirm=-1; cancelMove(); if(dragging) endDrag(); pressSlot=-1; setItems({}); updateActions(); update(); }
+};
+
+// Screen-edge flashes over the whole panel, as in the Android companion: red when the
+// player takes damage, green on a large heal, blue on a large mana change.
+class FlashOverlay : public QWidget {
+    static constexpr int Channels=3;
+    QElapsedTimer clock;
+    qint64 at[Channels]={-1,-1,-1};
+    double power[Channels]={0,0,0};
+    QTimer frame;
+public:
+    explicit FlashOverlay(QWidget *parent) : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setAttribute(Qt::WA_TranslucentBackground);
+        setStyleSheet("background:transparent;");
+        clock.start();
+        frame.setInterval(16);
+        connect(&frame,&QTimer::timeout,this,[this]{ update(); if(!active()) { frame.stop(); hide(); } });
+        hide();
+    }
+    bool active() const {
+        for(int c=0;c<Channels;++c) if(at[c]>=0 && clock.elapsed()-at[c]<420) return true;
+        return false;
+    }
+    void flash(int channel,double strength) {
+        if(channel<0 || channel>=Channels) return;
+        at[channel]=clock.elapsed(); power[channel]=qBound(0.25,strength,1.0);
+        setGeometry(parentWidget()->rect()); show(); raise();
+        if(!frame.isActive()) frame.start();
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        static const QColor colors[Channels]={QColor(0xff,0x2a,0x14),QColor(0x3c,0xff,0x5a),QColor(0x3a,0x78,0xff)};
+        const QPointF center=rect().center();
+        const double radius=std::hypot(width(),height())*0.5;
+        for(int c=0;c<Channels;++c) {
+            if(at[c]<0) continue;
+            const double age=(clock.elapsed()-at[c])/420.0;
+            if(age>=1) continue;
+            const double strength=power[c]*(1-age)*(1-age);
+            QRadialGradient glow(center,radius);
+            QColor clear=colors[c]; clear.setAlpha(0);
+            QColor edge=colors[c]; edge.setAlphaF(qBound(0.0,strength*0.85,1.0));
+            glow.setColorAt(0,clear); glow.setColorAt(0.55,clear); glow.setColorAt(1,edge);
+            p.fillRect(rect(),glow);
+        }
+    }
+};
+
+// Interface sounds: a tap on any enabled button or tab plays the game's tick.
+class SoundFilter : public QObject {
+public:
+    std::function<void()> onTap;
+    using QObject::QObject;
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override {
+        if(event->type()!=QEvent::MouseButtonRelease || !onTap) return false;
+        auto *mouse=static_cast<QMouseEvent*>(event);
+        if(mouse->button()!=Qt::LeftButton) return false;
+        auto *widget=qobject_cast<QWidget*>(obj);
+        if(!widget || !widget->isEnabled() || !widget->rect().contains(mouse->position().toPoint())) return false;
+        if(qobject_cast<QAbstractButton*>(widget) || qobject_cast<QTabBar*>(widget) || dynamic_cast<ItemGrid*>(widget)) onTap();
+        return false;
+    }
 };
 
 // With a touch scroller, the finger that lands to start a scroll also presses
@@ -1333,6 +1401,39 @@ class Panel : public QWidget {
     int selected=-1;
     QLabel *location;
     bool connected=false;
+    // Interface sounds go to the game, which plays its own; flashes follow life and mana.
+    FlashOverlay *flashes=nullptr;
+    int lastHp=-1, lastMana=-1;
+    bool flashesOn=qEnvironmentVariable("TERRARIADS_FLASHES")!="0";
+    QString pendingSound;
+    int pendingSoundRank=-1;
+    void uiSound(const QString &name) {
+        // Several in one event (a button that opens a page) play the most specific one.
+        const int rank=name=="tick" ? 0 : name=="grab" ? 1 : 2;
+        if(rank<pendingSoundRank) return;
+        const bool scheduled=!pendingSound.isEmpty();
+        pendingSound=name; pendingSoundRank=rank;
+        if(scheduled) return;
+        QTimer::singleShot(0,this,[this]{
+            const QString sound=pendingSound;
+            pendingSound.clear(); pendingSoundRank=-1;
+            if(!connected || !gamePort) return;
+            const QJsonObject request{{"version",1},{"token",token},{"kind","ui_sound"},{"sound",sound}};
+            socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+        });
+    }
+    void watchVitals(const QJsonObject &obj) {
+        const int hpNow=obj.value("health").toInt(), hpMax=qMax(1,obj.value("maxHealth").toInt());
+        const int manaNow=obj.value("mana").toInt(), manaMax=qMax(1,obj.value("maxMana").toInt());
+        if(obj.value("dead").toBool()) { lastHp=lastMana=-1; return; }
+        if(flashesOn && flashes && lastHp>=0) {
+            if(lastHp-hpNow>=3) flashes->flash(0,0.35+2.2*(lastHp-hpNow)/hpMax);
+            else if(hpNow-lastHp>=qMax(20.0,hpMax*0.08)) flashes->flash(1,0.3+1.6*(hpNow-lastHp)/hpMax);
+        }
+        if(flashesOn && flashes && lastMana>=0 && (lastMana-manaNow>=15 || manaNow-lastMana>=qMax(40.0,manaMax*0.2)))
+            flashes->flash(2,0.3+1.6*qAbs(manaNow-lastMana)/manaMax);
+        lastHp=hpNow; lastMana=manaNow;
+    }
     const QString images=QDir::current().absoluteFilePath("Content/Images");
     QCache<QString,QImage> icons{8*1024*1024};
     QImage loadIcon(const QString &kind,int type) {
@@ -1523,6 +1624,7 @@ class Panel : public QWidget {
     int openDetails(const QString &heading, const QString &loading) {
         if(!detailsPage) {
             detailsPage=new QWidget(this);
+            detailsPage->installEventFilter(this);
             auto *layout=new QVBoxLayout(detailsPage);
             detailText=new QTextBrowser;
             detailText->setOpenLinks(false);
@@ -1878,6 +1980,7 @@ class Panel : public QWidget {
         if(inventoryControl) controls<<"inventory";
         status->setText(obj.value("dead").toBool() ? "Respawning" : showFeedback ? actionFeedback :
                         controls.isEmpty() ? "Live · read-only" : "Live · "+controls.join(" + ")+" control");
+        watchVitals(obj);
         if(!onMapTab) {
             stats->setText("Defense  " + QString::number(obj.value("defense").toInt()));
             setBar(hp, obj, "health", "maxHealth", "HP");
@@ -2619,12 +2722,18 @@ class Panel : public QWidget {
         return nearbyPage;
     }
 protected:
-    void resizeEvent(QResizeEvent *) override { if(detailsPage) detailsPage->setGeometry(rect()); }
+    void resizeEvent(QResizeEvent *) override {
+        if(detailsPage) detailsPage->setGeometry(rect());
+        if(flashes) flashes->setGeometry(rect());
+    }
     bool eventFilter(QObject *watched, QEvent *event) override {
         if((watched==hp || watched==mana) && event->type()==QEvent::MouseButtonRelease) { toggleHearts(); return true; }
+        if(watched==detailsPage && (event->type()==QEvent::Show || event->type()==QEvent::Hide) && !event->spontaneous())
+            uiSound(event->type()==QEvent::Show ? "open" : "close");
         return QWidget::eventFilter(watched,event);
     }
 public:
+    void tapSound() { uiSound("tick"); }
     Panel(quint16 port, QString session) : token(std::move(session)), patchSignature("TDP\x01"+token.toUtf8()) {
         setWindowTitle("Terraria Dual Screen Steam");
         resize(620,540);
@@ -2632,6 +2741,7 @@ public:
         // panel's, so the panel font is made the application font.
         QApplication::setFont(QFont("Sans Serif", 12));
         setFont(QApplication::font());
+        flashes=new FlashOverlay(this);
         setStyleSheet("QWidget{background:#1b2229;color:#edf1f3;} QTabBar::tab{padding:10px 14px;background:#282f38;} QTabBar::tab:selected{background:#36564b;} QPushButton:checked{background:#36564b;border:1px solid #6fbf9a;} QProgressBar{border:1px solid #53606a;border-radius:4px;text-align:center;min-height:26px;} QProgressBar#hp::chunk{background:#9e4f54;} QProgressBar#mana::chunk{background:#466ba1;}");
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(10,10,10,10);
@@ -2935,6 +3045,7 @@ public:
         tabs->setTabVisible(tabs->indexOf(nearbyPage),false);
         tabs->setTabVisible(tabs->indexOf(peoplePage),false);
         layout->addWidget(tabs, 1);
+        for(auto *grid:{inventory,gear,chestGrid}) grid->onDragStart=[this]{uiSound("grab");};
         connect(tabs,&QTabWidget::currentChanged,this,[this,mapPage](int index){
             bool mapActive=tabs->widget(index)==mapPage;
             map->setActive(mapActive);
@@ -3034,6 +3145,8 @@ public:
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    SoundFilter soundFilter;
+    app.installEventFilter(&soundFilter);
     TapFilter tapFilter;
     app.installEventFilter(&tapFilter);
     QCommandLineParser parser;
@@ -3164,6 +3277,15 @@ int main(int argc, char **argv)
             send(QEvent::MouseButtonRelease,first,Qt::LeftButton,Qt::NoButton);
         }
         if(performed!=QStringList{"split:0"}) return 21;
+        // A damage flash tints the edges and leaves the middle alone.
+        QWidget host; host.resize(300,300);
+        host.setStyleSheet("QWidget{background:#1b2229;}");
+        FlashOverlay overlay(&host);
+        host.show();
+        overlay.flash(0,1.0);
+        const QImage shot=host.grab().toImage();
+        const QColor corner=shot.pixelColor(2,2), middle=shot.pixelColor(150,150);
+        if(corner.red()<middle.red()+60 || qAbs(middle.red()-0x1b)>6) return 22;
         return 0;
     }
     bool ok;
@@ -3172,6 +3294,7 @@ int main(int argc, char **argv)
     if (!ok || port < 1024 || port > 65535 || token.size() < 16) return 2;
     try {
         Panel panel(static_cast<quint16>(port), token);
+        soundFilter.onTap=[&panel]{panel.tapSound();};
         if (parser.isSet("no-focus")) {
             panel.setWindowFlag(Qt::WindowDoesNotAcceptFocus);
             panel.setAttribute(Qt::WA_ShowWithoutActivating);

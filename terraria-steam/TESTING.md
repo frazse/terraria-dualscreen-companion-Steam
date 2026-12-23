@@ -43,6 +43,8 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [ ] **Reforge lines:** Details of a reforged weapon or accessory lists the same +/- lines as the game's tooltip, green and red.
 - [ ] **Y cycles tabs:** with the HUD hidden and a controller, press Y in normal play: the panel moves to the next tab and the game's inventory does not appear. With a chest or shop open, Y closes it as usual. Esc on a keyboard still opens the inventory.
 - [ ] **Hidden conversation:** with the HUD hidden, talk to a town NPC: the game's dialog box does not appear on the top screen, the panel shows it; open the shop: the game's shop and inventory stay hidden while the panel's shop works. Reading a sign still shows its text in the game.
+- [ ] **Interface sounds:** button, tab and slot taps tick through the game's audio; Details open/close play the menu sounds; starting a drag plays the grab sound. Never doubled or delayed.
+- [ ] **Flashes:** taking damage flashes the panel edges red; a healing potion green; casting a spell or drinking a mana potion blue. Respawning does not flash.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)

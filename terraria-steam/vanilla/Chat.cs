@@ -18,8 +18,28 @@ namespace TerrariaDSVanilla
         private static bool chatControl;
         private const int MaxChatLength = 200;
 
+        // The panel's interface sounds, played through the game's audio as in the Android
+        // companion: tick for taps, open/close for pages, grab when an item is picked up.
+        private static bool uiSounds;
+        private static long lastUiSound = -1000;
+
+        private static void PlayUiSound(Dictionary<string, object> request)
+        {
+            if (!uiSounds || soundById == null || Bool(Static("gameMenu"))) return;
+            long now = Clock.ElapsedMilliseconds;
+            if (now - lastUiSound < 40) return;
+            string name = Str(request["sound"]);
+            int id = name == "tick" ? 12 : name == "open" ? 10 : name == "close" ? 11 : name == "grab" ? 7 : -1;
+            if (id < 0) return;
+            lastUiSound = now;
+            PlaySoundId(id);
+        }
+
         private static void ConfigureChat(Assembly game)
         {
+            uiSounds = Environment.GetEnvironmentVariable("TERRARIADS_UI_SOUNDS") != "0";
+            soundById = soundById ?? game.GetType("Terraria.Audio.SoundEngine")?.GetMethods(Flags).FirstOrDefault(m =>
+                m.Name == "PlaySound" && m.IsStatic && m.GetParameters().Length == 6 && m.GetParameters()[0].ParameterType == typeof(int));
             try
             {
                 var manager = game.GetType("Terraria.UI.Chat.ChatManager");

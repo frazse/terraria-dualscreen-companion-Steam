@@ -1911,6 +1911,7 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "equipment_extra") { EquipmentExtra(player, obj); continue; }
                     if (Str(kind) == "map_tile") { SendMapTile(obj); continue; }
                     if (Str(kind) == "people_list") { SendPeople(obj); continue; }
+                    if (Str(kind) == "ui_sound") { PlayUiSound(obj); continue; }
                     if (Str(kind) == "chat_log") { SendChatLog(obj); continue; }
                     if (Str(kind) == "chat_send") { SendChat(player, obj); continue; }
                     if (Str(kind) == "emote_list") { SendEmotes(obj); continue; }

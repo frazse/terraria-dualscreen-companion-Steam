@@ -130,6 +130,12 @@ A **Chat** tab shows the game's recent chat lines with the game's colours, and i
 
 **Bestiary** on the People tab shows the game's bestiary as a grid of portraits in the game's order. Creatures you have not found yet appear as silhouettes. Filters pick enemies, bosses, critters, town NPCs or what you have found, and the line underneath counts your progress. Tap an entry for its details. Each part unlocks by the same rules as the game's bestiary screen: kill count and habitats once the creature is known, then stats, description and drops after enough kills, and drop chances last. The bestiary needs no launch option; without `TERRARIADS_INVENTORY=1` the People tab shows only the bestiary. It has not been checked in the real game yet.
 
+## Sounds and flashes
+
+As in the Android companion, the panel plays the game's own interface sounds through the game's audio. Taps on buttons, tabs and slots tick, opening and closing the details page plays the menu open and close sounds, and picking up an item to drag it plays the grab sound. Set `TERRARIADS_UI_SOUNDS=0` before the launch wrapper to turn them off.
+
+The panel's edges flash red when you take damage, green on a large heal and blue on a large mana change, fading within half a second. Set `TERRARIADS_FLASHES=0` to turn the flashes off.
+
 ## Map NPCs, bosses and block names
 
 The Map tab shows town NPC heads and boss icons from the game's own textures, chosen with the same routines the game's map uses. Bosses get a health bar; worm bosses share one bar. Tap a head to see the NPC's name, or a boss for its name and life. Hold a finger still on the map for about half a second to see what is at that explored spot. Ores, trees, furniture and other map objects use the game's map hover names; plain blocks, walls and liquids fall back to the tile itself, named after the item that places it (for example "Dirt Block" or "Grass"), and open sky says "Sky". Unexplored spots say so. The NPC list is sent about once a second, only while the Map tab is open. Town NPC heads and long-press names were verified on the CachyOS Linux client. Boss icons and health bars still need a live check.
@@ -168,7 +174,7 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
+1. Animated biome backgrounds behind the panel (upstream draws the game's background layers for where the player is).
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 

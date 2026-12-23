@@ -47,7 +47,7 @@ namespace TerrariaDSVanilla
                 interactionCoins = interaction?.GetMethod("TryAddCoins", Flags);
                 townPets = game.GetType("Terraria.ID.NPCID+Sets")?.GetField("IsTownPet", Flags)?.GetValue(null) as bool[];
                 townHead = townHead ?? game.GetType("Terraria.GameContent.TownNPCProfiles")?.GetMethod("GetHeadIndexSafe", Flags, null, new[] { npcType }, null);
-                soundById = game.GetType("Terraria.Audio.SoundEngine")?.GetMethods(Flags).FirstOrDefault(m =>
+                soundById = soundById ?? game.GetType("Terraria.Audio.SoundEngine")?.GetMethods(Flags).FirstOrDefault(m =>
                     m.Name == "PlaySound" && m.IsStatic && m.GetParameters().Length == 6 && m.GetParameters()[0].ParameterType == typeof(int));
                 townControl = housingCheck != null && moveNpc != null && kickOut != null && closeChat != null && getChat != null &&
                     setTalk != null && closeWindows != null && reachSettings != null && worldRegion != null && interactionList != null &&
