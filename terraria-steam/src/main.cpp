@@ -1576,6 +1576,40 @@ class Panel : public QWidget {
         auto request=QJsonObject{{"version",1},{"kind","recipe_lookup"},{"token",token},{"requestId",id},{"type",type}};
         socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
     }
+    // Any item a recipe makes or uses, found by name; each match links to its lookup.
+    void searchItems(const QString &text) {
+        if(!gamePort || text.trimmed().isEmpty()) return;
+        const int id=openDetails("Look up “"+text.trimmed()+"”","Searching…");
+        auto request=QJsonObject{{"version",1},{"kind","item_search"},{"token",token},{"requestId",id},{"text",text.trimmed()}};
+        socket.writeDatagram(QJsonDocument(request).toJson(QJsonDocument::Compact),QHostAddress::LocalHost,gamePort);
+    }
+    void showItemSearch(const QJsonObject &obj) {
+        if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
+        detailText->setProperty("waiting",false);
+        auto *doc=detailText->document();
+        const auto items=obj.value("items").toArray();
+        QString html="<p>"+detailText->property("itemHeading").toString().toHtmlEscaped()+"</p>";
+        if(items.isEmpty()) html+="<p>No crafting item has that name.</p>";
+        for(const auto value:items) {
+            const auto r=value.toObject();
+            const int type=r.value("type").toInt();
+            lookupNames.insert(type,r.value("name").toString());
+            QString icon;
+            const QImage sprite=loadIcon("Item",type);
+            if(!sprite.isNull()) {
+                const int frames=qBound(1,r.value("frames").toInt(1),sprite.height());
+                const QUrl url(QString("icon:%1").arg(type));
+                doc->addResource(QTextDocument::ImageResource,url,
+                    sprite.copy(0,0,sprite.width(),sprite.height()/frames).scaled(28,28,Qt::KeepAspectRatio,Qt::FastTransformation));
+                icon=QString("<img src=\"%1\" style=\"vertical-align:middle\"> ").arg(url.toString());
+            }
+            html+=QString("<p style=\"margin:6px 0\">%1<a href=\"lookup:%2\" style=\"color:#9fe0c0\"><b>%3</b></a></p>")
+                .arg(icon).arg(type).arg(r.value("name").toString().toHtmlEscaped());
+        }
+        detailText->clear();
+        detailText->setHtml(html);
+        detailText->verticalScrollBar()->setValue(0);
+    }
     void showRecipeLookup(const QJsonObject &obj) {
         if(!detailsPage || !detailsPage->isVisible() || obj.value("requestId").toInt()!=inspectionRequest) return;
         detailText->setProperty("waiting",false);
@@ -1740,6 +1774,7 @@ class Panel : public QWidget {
         detailText->verticalScrollBar()->setValue(0);
     }
     QLineEdit *recipeSearch=nullptr;
+    QPushButton *craftKeys=nullptr;
     // Search filters the received list locally; the game is not asked again.
     void filterRecipes() {
         const QString needle=recipeSearch->text().trimmed();
@@ -2251,6 +2286,18 @@ class Panel : public QWidget {
                 connect(button,&QPushButton::clicked,this,[this,id,text]{talk("button",{{"button",id},{"text",text}});});
                 talkButtons->addWidget(button,n/3,n%3);
                 ++n;
+            }
+            // The Guide's lookup, as in the Android companion: any item, by name.
+            if(conversation.value("type").toInt()==22 && craftControl && craftKeys) {
+                auto *button=new QPushButton("Recipe lookup");
+                button->setMinimumHeight(36);
+                connect(button,&QPushButton::clicked,this,[this]{
+                    if(bannersButton) bannersButton->setChecked(false);
+                    tabs->setCurrentWidget(craftPage);
+                    craftKeys->setChecked(true);
+                    actionFeedback="Type an item's name, then Look up"; actionFeedbackAge.restart();
+                });
+                talkButtons->addWidget(button,n/3,n%3);
             }
         }
         shopView->setVisible(shop>0);
@@ -3064,11 +3111,20 @@ public:
         recipeSearch->setFocusPolicy(Qt::NoFocus);
         recipeSearch->setMinimumHeight(32);
         auto *keysButton=new QPushButton("Keys");
+        craftKeys=keysButton;
         keysButton->setCheckable(true);
         keysButton->setMinimumHeight(32);
         bannersButton=new QPushButton("Banners");
         bannersButton->setCheckable(true); bannersButton->setMinimumHeight(32); bannersButton->hide();
-        searchRow->addWidget(recipeSearch,1); searchRow->addWidget(keysButton); searchRow->addWidget(bannersButton);
+        // The Guide's lookup over every recipe item, not just what you can craft now.
+        auto *lookUp=new QPushButton("Look up");
+        lookUp->setMinimumHeight(32);
+        connect(lookUp,&QPushButton::clicked,this,[this]{
+            if(recipeSearch->text().trimmed().isEmpty()) actionFeedback="Type part of an item's name first, then Look up";
+            else searchItems(recipeSearch->text());
+            if(recipeSearch->text().trimmed().isEmpty()) actionFeedbackAge.restart();
+        });
+        searchRow->addWidget(recipeSearch,1); searchRow->addWidget(lookUp); searchRow->addWidget(keysButton); searchRow->addWidget(bannersButton);
         craftLayout->addLayout(searchRow);
         auto *keypad=makeKeypad(recipeSearch);
         keypad->hide();
@@ -3181,6 +3237,8 @@ public:
                     showRecipes(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="recipe_details")
                     showRecipeDetails(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="item_search")
+                    showItemSearch(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="recipe_lookup")
                     showRecipeLookup(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="banners")

@@ -1115,6 +1115,42 @@ namespace TerrariaDSVanilla
             return string.Join(", ", parts);
         }
 
+        // The Guide's item search: every item that a recipe makes or uses, by name.
+        private static Dictionary<int, string> recipeItems;
+
+        private static void ItemSearch(Dictionary<string, object> request)
+        {
+            int id = Int(request["requestId"]);
+            string text = Str(request["text"]).Trim();
+            if (!craftControl || id <= 0 || text.Length == 0 || text.Length > 40) return;
+            if (recipeItems == null)
+            {
+                recipeItems = new Dictionary<int, string>();
+                var recipes = Static("recipe") as Array;
+                int count = Math.Min(recipes.Length, Int(recipeCountField.GetValue(null)));
+                for (int i = 0; i < count; i++)
+                {
+                    var recipe = recipes.GetValue(i);
+                    var result = Read(recipe, "createItem");
+                    int resultType = Int(Read(result, "type"));
+                    if (resultType <= 0) break;
+                    recipeItems[resultType] = Str(Read(result, "Name"));
+                    var required = Read(recipe, "requiredItem") as Array;
+                    for (int j = 0; required != null && j < required.Length; j++)
+                    {
+                        var item = required.GetValue(j);
+                        if (IsAir(item)) break;
+                        recipeItems[Int(Read(item, "type"))] = Str(Read(item, "Name"));
+                    }
+                }
+            }
+            var animations = Static("itemAnimations") as Array;
+            var matches = recipeItems.Where(pair => pair.Value.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0)
+                .OrderBy(pair => pair.Value.StartsWith(text, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(pair => pair.Value)
+                .Take(40).Select(pair => new { type = pair.Key, name = pair.Value, frames = AnimationFrames(animations, pair.Key) }).ToArray();
+            SendPacket(new { version = 1, kind = "item_search", token, requestId = id, text, items = matches });
+        }
+
         private static void RecipeLookup(object player, Dictionary<string, object> request)
         {
             int id = Int(request["requestId"]), type = Int(request["type"]);
@@ -1928,6 +1964,7 @@ namespace TerrariaDSVanilla
                     if (Str(kind) == "craft") { Craft(player, obj); continue; }
                     if (Str(kind) == "recipe_details") { SendRecipeDetails(player, obj); continue; }
                     if (Str(kind) == "recipe_lookup") { RecipeLookup(player, obj); continue; }
+                    if (Str(kind) == "item_search") { ItemSearch(obj); continue; }
                     if (Str(kind) == "banner_list") { SendBanners(obj); continue; }
                     if (Str(kind) == "banner_claim") { ClaimBanner(player, obj); continue; }
                     if (Str(kind) == "chest_take") { TakeFromChest(player, obj); continue; }
