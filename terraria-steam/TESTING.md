@@ -38,6 +38,9 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [ ] **Drag onto tabs:** drag an accessory onto the Equipment tab to equip it, an equipped item onto the Inventory tab to unequip it. With a chest open, drag onto Chest to store and from the Chest tab's grid onto Inventory to take. With a shop open, drag onto Nearby to sell. The caption above your finger matches what happens.
 - [ ] **Drag caption:** while dragging, the caption sits above the item icon, well clear of the fingertip; near the tab bar it moves beside the finger.
 - [ ] **Permanent upgrades:** tap a Mana Crystal or Life Crystal, tap **Use**: max mana/life rises like using it in the game, one item is consumed, the sound plays. At the limit the panel says Terraria will not use it.
+- [ ] **Edge gestures:** drag an inventory item and hold it at an edge until it glows: top drops it, bottom uses/equips it (potion, crystal, accessory), right sends it to the trash slot, left toggles the ★. Sweeping past an edge without stopping does nothing.
+- [ ] **Double-tap split:** double-tap a stack of 2 or more; half moves to the first free slot.
+- [ ] **Reforge lines:** Details of a reforged weapon or accessory lists the same +/- lines as the game's tooltip, green and red.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)

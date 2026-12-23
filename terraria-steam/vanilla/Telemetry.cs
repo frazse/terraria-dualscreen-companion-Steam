@@ -173,7 +173,7 @@ namespace TerrariaDSVanilla
             private struct Slot
             {
                 public int Type, Stack, Rare;
-                public string Name;
+                public string Name, Use;
                 public bool Favorite, Equip;
 
                 public bool Matches(Slot other) => Type == other.Type && Stack == other.Stack &&
@@ -185,7 +185,7 @@ namespace TerrariaDSVanilla
             public void Reset() { slots = new Slot[0]; }
 
             public void Write(Dictionary<string, object> payload, string key, Array items, Array animations, bool full,
-                Func<object, bool> equippable = null, int limit = int.MaxValue)
+                Func<object, bool> equippable = null, int limit = int.MaxValue, Func<object, string> usable = null)
             {
                 int count = Math.Max(0, Math.Min(limit, items?.Length ?? 0));
                 bool changed = slots.Length != count;
@@ -200,6 +200,9 @@ namespace TerrariaDSVanilla
                     };
                     if (slot.Type > 0 && equippable != null)
                         slot.Equip = slot.Type == slots[i].Type ? slots[i].Equip : equippable(item);
+                    // What the item window's Use button does, for the drag-to-bottom-edge gesture.
+                    if (slot.Type > 0 && usable != null && i < CursorSlot)
+                        slot.Use = slot.Type == slots[i].Type ? slots[i].Use : usable(item);
                     if (!slot.Matches(slots[i])) changed = true;
                     slots[i] = slot;
                 }
@@ -209,7 +212,7 @@ namespace TerrariaDSVanilla
                 {
                     var item = slots[i];
                     if (item.Type > 0) result.Add(new { slot = i, type = item.Type, stack = item.Stack,
-                        name = item.Name, rare = item.Rare, favorite = item.Favorite, equip = item.Equip,
+                        name = item.Name, rare = item.Rare, favorite = item.Favorite, equip = item.Equip, use = item.Use ?? "",
                         frames = AnimationFrames(animations, item.Type) });
                 }
                 payload[key] = result;
@@ -442,6 +445,46 @@ namespace TerrariaDSVanilla
             return lines.ToArray();
         }
 
+        // The game's tooltip builder, used for the reforge lines (+x% damage …), which it
+        // works out against an unmodified copy of the item and colours good or bad.
+        private static MethodInfo tooltipLines;
+        private static bool tooltipLinesResolved;
+
+        private static object[] PrefixLines(object item)
+        {
+            if (Int(Read(item, "prefix")) <= 0) return new object[0];
+            if (!tooltipLinesResolved)
+            {
+                tooltipLinesResolved = true;
+                tooltipLines = main.GetMethods(Flags).FirstOrDefault(m => m.Name == "MouseText_DrawItemTooltip_GetLinesInfo" &&
+                    m.IsStatic && m.GetParameters().Length == 6 && m.GetParameters()[4].ParameterType == typeof(string[]));
+            }
+            if (tooltipLines == null || cloneItem == null) return new object[0];
+            var parameters = tooltipLines.GetParameters();
+            var colorType = parameters[5].ParameterType.GetElementType();
+            var copy = cloneItem.Invoke(item, null);
+            // Not hovering a loadout-shared slot, so no loadout lines.
+            var context = copy.GetType().GetField("tooltipContext", Flags);
+            if (context != null && context.FieldType == typeof(int)) context.SetValue(copy, -1);
+            var text = new string[30];
+            var colors = Array.CreateInstance(colorType, 30);
+            var args = new object[] { copy, 0, Convert.ToSingle(Read(item, "knockBack")), 1, text, colors };
+            try { tooltipLines.Invoke(null, args); }
+            catch (TargetInvocationException ex) { log("Reforge lines disabled: " + ex.InnerException?.Message); tooltipLines = null; return new object[0]; }
+            int count = Math.Min(30, Int(args[3]));
+            var result = new List<object>();
+            for (int i = 1; i < count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(text[i])) continue;
+                var color = colors.GetValue(i);
+                int r = Int(Read(color, "R")), g = Int(Read(color, "G")), b = Int(Read(color, "B"));
+                // The two colours the game uses only for reforge comparisons.
+                if (r == 120 && g == 190 && b == 120) result.Add(new { text = text[i], good = true });
+                else if (r == 190 && g == 120 && b == 120) result.Add(new { text = text[i], good = false });
+            }
+            return result.ToArray();
+        }
+
         private static void SendItemDetails(object player, Dictionary<string, object> request)
         {
             string container = Str(request["container"]);
@@ -464,7 +507,16 @@ namespace TerrariaDSVanilla
             {
                 lines = new string[0];
             }
-            SendPacket(new { version = 1, kind = "item_details", token, requestId = id, lines,
+            object[] prefix;
+            // The details must still arrive if the reforge lines cannot be read.
+            try { prefix = PrefixLines(item); }
+            catch (Exception ex)
+            {
+                if (tooltipLines != null) log("Reforge lines disabled: " + ex.Message);
+                tooltipLines = null;
+                prefix = new object[0];
+            }
+            SendPacket(new { version = 1, kind = "item_details", token, requestId = id, lines, prefix,
                 damage = Int(Read(item, "damage")), defense = Int(Read(item, "defense")),
                 mana = Int(Read(item, "mana")),
                 healLife = Int(Read(item, "healLife")), healMana = Int(Read(item, "healMana")),
@@ -2352,7 +2404,7 @@ namespace TerrariaDSVanilla
                     bool full = now >= nextFullItems;
                     var animations = Static("itemAnimations") as Array;
                     Inventory.Write(payload, "inventory", Read(player,"inventory") as Array, animations, full,
-                        equipControl ? Equippable : (Func<object, bool>)null);
+                        equipControl ? Equippable : (Func<object, bool>)null, int.MaxValue, UseKind);
                     Equipment.Write(payload, "equipment", Read(player,"armor") as Array, animations, full);
                     Dyes.Write(payload, "dyes", Read(player,"dye") as Array, animations, full);
                     if (trashField != null)

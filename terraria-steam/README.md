@@ -58,6 +58,14 @@ Add `TERRARIADS_INVENTORY=1` before the launch wrapper to rearrange the inventor
 
 With the same option, you can also drag items instead of tapping **Move**. Press an item and drag it onto another inventory slot, including the trash slot, to move or swap it. The same rules as **Move** apply. You can also drop an item on a tab's label. Inventory → **Equipment** equips it, Inventory → **Chest** stores it in the open chest, and Inventory → **Nearby** sells it while a shop is open. Equipment or Chest → **Inventory** unequips or takes the item. A caption above your finger says what letting go will do, and the target slot or tab is highlighted. Letting go anywhere else does nothing. Each drop uses the same game routine as the matching button.
 
+Edge gestures work like upstream's. While dragging an inventory item, hold it against an edge of the panel until the edge glows (about a third of a second), then let go:
+- **Top edge:** drops the item into the world.
+- **Bottom edge:** uses it, the same as the item window's Use, Drink or Open, or equips it.
+- **Right edge:** moves it to the trash slot. This swaps with the trash can's item, so it can be recovered.
+- **Left edge:** toggles favourite.
+
+Favourites cannot be dropped or trashed this way. Passing over an edge without holding does nothing. **Double-tap** a stack to split half of it into the first free slot.
+
 ### Equip and unequip
 
 With the same option, Inventory shows **Equip** for items the game can equip: armour, accessories, dyes, hooks, mounts and pets. It calls the game's own right-click equip routine, which chooses the slot, swaps out the current piece and refuses duplicate accessories or locked accessory slots. Hooks, mounts and pets go to the game's misc equipment slots, which the panel does not show yet. In Equipment, tap an item and **Unequip** to return it to the inventory, as the game's shift-click does. A full inventory refuses the transfer. Equipping and unequipping an accessory were verified on the CachyOS Linux client. Armour, dyes and Thor still need verification. The launcher log records whether equipment control was enabled.
@@ -93,6 +101,8 @@ While a shop is open, the tab lists its stock with prices and your savings acros
 ### Sort, favourite, split, drop and use
 
 With the same option, **Sort** appears under the inventory grid while no item is selected. It runs the game's own inventory sort, which leaves the hotbar, coins, ammo and favourites in place. The Chest tab gets a **Sort** button that runs the game's container sort. The item **Details** page for an inventory slot has an action row:
+
+The page lists reforge changes such as +10% damage or −5% speed in green when better and red when worse. These come from the game's own tooltip builder, so they match the game's tooltip.
 
 - **Favourite** / **Unfavourite** toggles the game's favourite mark.
 - **Split** moves half the stack into the first empty backpack slot, or the hotbar if the backpack is full.
@@ -156,10 +166,9 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. Edge gestures and reforge percentages in the item window.
-2. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
-3. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
-4. Hiding the game's own conversation and shop windows on the top screen while the panel shows them.
+1. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
+2. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
+3. Hiding the game's own conversation and shop windows on the top screen while the panel shows them.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 

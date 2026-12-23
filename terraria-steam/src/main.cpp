@@ -506,10 +506,18 @@ class ItemGrid : public QWidget {
     // Drag and drop: pressSlot is where the finger went down; while dragging,
     // dropSlot is the slot of this grid under the finger and dropTab the tab.
     int pressSlot=-1, dropSlot=-1;
-    QPointF pressPos;
+    QPointF pressPos, ghostPos;
     bool dragging=false;
     QString dropTab, ghostCaption;
     QLabel *ghost=nullptr;
+    // Edge gestures: hold a dragged inventory item against a panel edge until it glows.
+    // Top drops it, bottom uses or equips it, right trashes it, left toggles favourite.
+    QString edge, armedEdge;
+    QTimer edgeTimer;
+    QWidget *edgeGlow=nullptr;
+    QSet<QString> actions;
+    int lastTapSlot=-1;
+    QElapsedTimer lastTap;
     QPushButton *details, *hold, *move, *equip, *trash, *store, *sort, *visibility;
     QList<bool> hiddenAccessories;
     bool accessoryHidden(int slot) const { return slot>=0 && slot<hiddenAccessories.size() && hiddenAccessories[slot]; }
@@ -604,9 +612,67 @@ private:
         }
         return {};
     }
+    // The action for a dragged inventory item held at an edge; empty when not allowed.
+    QString edgeAction(const QString &side, bool run) {
+        const auto item=items.value(pressSlot);
+        if(!inv() || item.isEmpty() || side.isEmpty()) return {};
+        const int type=item.value("type").toInt();
+        const bool favorite=item.value("favorite").toBool();
+        if(side=="top" && actions.contains("drop") && pressSlot<58 && !favorite) {
+            if(run && onItemAction) onItemAction("drop",pressSlot,type);
+            return "Drop";
+        }
+        if(side=="bottom" && pressSlot<58) {
+            const QString use=item.value("use").toString();
+            if(!use.isEmpty() && actions.contains("use")) {
+                if(run && onItemAction) onItemAction("use",pressSlot,type);
+                return use=="open" ? "Open" : use=="heal" || use=="mana" ? "Drink" : "Use";
+            }
+            if(equipControl && item.value("equip").toBool()) {
+                if(run && onEquip) onEquip("inventory",pressSlot,type);
+                return "Equip";
+            }
+            return {};
+        }
+        if(side=="right" && trashControl && inventoryControl && pressSlot<58 && !favorite) {
+            if(run && onMove) onMove(pressSlot,TrashSlot,type,items.value(TrashSlot).value("type").toInt());
+            return "Trash";
+        }
+        if(side=="left" && actions.contains("favorite") && pressSlot<58) {
+            if(run && onItemAction) onItemAction("favorite",pressSlot,type);
+            return favorite ? "Unfavourite" : "Favourite";
+        }
+        return {};
+    }
+    QString edgeAt(QPointF local) const {
+        if(!inv()) return {};
+        const QWidget *top=window();
+        const QPoint at=mapTo(top,local.toPoint());
+        constexpr int zone=14;
+        if(at.y()<zone) return "top";
+        if(at.y()>top->height()-zone) return "bottom";
+        if(at.x()<zone) return "left";
+        if(at.x()>top->width()-zone) return "right";
+        return {};
+    }
+    void showEdgeGlow() {
+        QWidget *top=window();
+        if(armedEdge.isEmpty()) { if(edgeGlow) edgeGlow->hide(); return; }
+        if(!edgeGlow) {
+            edgeGlow=new QWidget(top);
+            edgeGlow->setAttribute(Qt::WA_TransparentForMouseEvents);
+            edgeGlow->setStyleSheet("background:rgba(111,211,255,170);");
+        }
+        constexpr int thick=10;
+        const QRect r=top->rect();
+        edgeGlow->setGeometry(armedEdge=="top" ? QRect(0,0,r.width(),thick) : armedEdge=="bottom" ? QRect(0,r.height()-thick,r.width(),thick)
+            : armedEdge=="left" ? QRect(0,0,thick,r.height()) : QRect(r.width()-thick,0,thick,r.height()));
+        edgeGlow->show(); edgeGlow->raise();
+    }
     void showGhost(QPointF local) {
         QWidget *top=window();
-        const QString caption=dropSlot>=0 ? (items.contains(dropSlot) ? "Swap" : "Move") : tabAction(dropTab,false);
+        const QString caption=!armedEdge.isEmpty() ? edgeAction(armedEdge,false) :
+            dropSlot>=0 ? (items.contains(dropSlot) ? "Swap" : "Move") : tabAction(dropTab,false);
         if(!ghost) {
             ghost=new QLabel(top);
             ghost->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -659,6 +725,8 @@ private:
     }
     void endDrag() {
         dragging=false; pressSlot=-1; dropSlot=-1; dropTab.clear();
+        edge.clear(); armedEdge.clear(); edgeTimer.stop();
+        if(edgeGlow) edgeGlow->hide();
         if(ghost) { ghost->deleteLater(); ghost=nullptr; }
         if(onTabHover) onTabHover({});
         updateActions(); update();
@@ -714,6 +782,15 @@ protected:
         const QString tab=dropSlot<0 && tabAt ? tabAt(e->globalPosition()) : QString();
         dropTab=tabAction(tab,false).isEmpty() ? QString() : tab;
         if(onTabHover) onTabHover(dropTab);
+        // An edge arms after a short hold, so passing near it on the way to a slot does nothing.
+        const QString near=edgeAt(e->position());
+        const QString side=edgeAction(near,false).isEmpty() ? QString() : near;
+        if(side!=edge) {
+            edge=side; armedEdge.clear(); showEdgeGlow();
+            if(edge.isEmpty()) edgeTimer.stop(); else edgeTimer.start();
+        }
+        if(!armedEdge.isEmpty()) dropSlot=-1;
+        ghostPos=e->position();
         showGhost(e->position());
         update(); e->accept();
     }
@@ -721,7 +798,8 @@ protected:
         if(e->button()!=Qt::LeftButton) return;
         if(dragging) {
             const int from=pressSlot, to=dropSlot;
-            if(to>=0 && onMove) { onMove(from,to,items.value(from).value("type").toInt(),items.value(to).value("type").toInt()); inspected=to; }
+            if(!armedEdge.isEmpty()) edgeAction(armedEdge,true);
+            else if(to>=0 && onMove) { onMove(from,to,items.value(from).value("type").toInt(),items.value(to).value("type").toInt()); inspected=to; }
             else if(!dropTab.isEmpty()) tabAction(dropTab,true);
             endDrag(); e->accept();
             return;
@@ -730,6 +808,15 @@ protected:
         const auto area=slotArea();
         if(!area.contains(e->position().toPoint())) return;
         const int slot=slotAtPoint(e->position());
+        // Double-tap a stack: the game's split, half into the first free slot.
+        if(moveFrom<0 && inv() && slot>=0 && slot<58 && slot==lastTapSlot && lastTap.isValid() && lastTap.elapsed()<350 &&
+           items.value(slot).value("stack").toInt()>1 && actions.contains("split") && onItemAction) {
+            onItemAction("split",slot,items.value(slot).value("type").toInt());
+            lastTapSlot=-1;
+            inspected=slot; updateActions(); update(); e->accept();
+            return;
+        }
+        lastTapSlot=slot; lastTap.restart();
         if(moveFrom>=0) {
             if(slot==moveFrom) cancelMove();
             else if(movable(slot)) {
@@ -839,6 +926,9 @@ public:
     // The panel names the tab under a global point ("inventory", "equipment",
     // "chest", "sell" or empty) and highlights it while an item hovers over it.
     std::function<QString(QPointF)> tabAt;
+    // Item window actions by name ("drop", "favorite", "use", "split"), for gestures.
+    std::function<void(const QString&,int,int)> onItemAction;
+    void setItemActions(const QSet<QString> &next) { actions=next; }
     std::function<void(const QString&)> onTabHover;
     QPointF slotCenterForTest(int slot) const {
         const auto area=slotArea();
@@ -847,6 +937,11 @@ public:
         return {};
     }
     ItemGrid(bool gear, std::function<QImage(const QString&,int)> load) : equipment(gear), icon(std::move(load)) {
+        edgeTimer.setSingleShot(true); edgeTimer.setInterval(300);
+        connect(&edgeTimer,&QTimer::timeout,this,[this]{
+            if(!dragging || edge.isEmpty()) return;
+            armedEdge=edge; dropSlot=-1; showEdgeGlow(); showGhost(ghostPos); update();
+        });
         details=new QPushButton("Details",this);
         hold=new QPushButton("Hold item",this);
         move=new QPushButton("Move",this);
@@ -1564,7 +1659,23 @@ class Panel : public QWidget {
             QStringList description;
             for(const auto line:obj.value("lines").toArray()) description.append(line.toString());
             if(!description.isEmpty()) sections.append(description.join('\n'));
-            if(sections.size()==1) sections.append("No additional item details.");
+            // Reforge changes, green when better and red when worse, as in the game.
+            QStringList reforge;
+            for(const auto value:obj.value("prefix").toArray()) {
+                const auto line=value.toObject();
+                reforge.append(QString("<span style=\"color:%1\">%2</span>")
+                    .arg(line.value("good").toBool() ? "#78be78" : "#e07a7a",line.value("text").toString().toHtmlEscaped()));
+            }
+            if(sections.size()==1 && reforge.isEmpty()) sections.append("No additional item details.");
+            QStringList html;
+            for(const auto &section:sections) html.append(section.toHtmlEscaped().replace('\n',"<br>"));
+            // After the heading and the stats, before the description.
+            if(!reforge.isEmpty()) html.insert(qMin(stats.isEmpty() ? 1 : 2,int(html.size())),reforge.join("<br>"));
+            detailText->clear();
+            detailText->setCurrentCharFormat(QTextCharFormat());
+            detailText->setHtml("<p>"+html.join("</p><p>")+"</p>");
+            detailText->verticalScrollBar()->setValue(0);
+            return;
         }
         setDetailText(sections.join("\n\n"));
         detailText->verticalScrollBar()->setValue(0);
@@ -1756,6 +1867,7 @@ class Panel : public QWidget {
         for(const auto value:obj.value("itemActions").toArray()) actions.insert(value.toString());
         if(actions!=itemActions) {
             itemActions=actions;
+            inventory->setItemActions(actions);
             inventory->setSortControl(actions.contains("sort"));
             chestSort->setVisible(actions.contains("chest_sort"));
             updateItemActionRow();
@@ -2605,6 +2717,9 @@ public:
         chestGrid->onDetails=inspectSlot;
         inventory->onStore=[this](int slot,int type){storeOrSell(slot,type);};
         chestGrid->onTake=[this](int slot,int type){chestRequest("chest_take",{{"slot",slot},{"type",type}});};
+        inventory->onItemAction=[this](const QString &action,int slot,int type){
+            sendInventoryRequest({{"kind","item_action"},{"action",action},{"slot",slot},{"type",type}});
+        };
         for(auto *grid:{inventory,gear,chestGrid}) {
             grid->tabAt=[this](QPointF global){return dropTabAt(global);};
             grid->onTabHover=[this](const QString &tab){highlightDropTab(tab);};
@@ -3010,6 +3125,33 @@ int main(int argc, char **argv)
         moved.clear();
         drag(grid.slotCenterForTest(0),grid.slotCenterForTest(0)+QPointF(5,0));
         if(!moved.isEmpty()) return 18;
+        // Holding a dragged item at the left edge toggles favourite; passing by does not.
+        QStringList performed;
+        grid.onItemAction=[&](const QString &action,int slot,int){performed<<QString("%1:%2").arg(action).arg(slot);};
+        grid.setItemActions({"favorite","split","drop","use"});
+        grid.tabAt=nullptr;
+        const auto send=[&](QEvent::Type type,QPointF at,Qt::MouseButton button,Qt::MouseButtons buttons){
+            QMouseEvent event(type,at,grid.mapToGlobal(at),button,buttons,Qt::NoModifier);
+            QCoreApplication::sendEvent(&grid,&event);
+        };
+        const QPointF first=grid.slotCenterForTest(0), edgePoint(4,first.y());
+        drag(first,edgePoint);
+        if(!performed.isEmpty()) return 19;
+        send(QEvent::MouseButtonPress,first,Qt::LeftButton,Qt::LeftButton);
+        send(QEvent::MouseMove,first+QPointF(-20,0),Qt::NoButton,Qt::LeftButton);
+        send(QEvent::MouseMove,edgePoint,Qt::NoButton,Qt::LeftButton);
+        QElapsedTimer hold; hold.start();
+        while(hold.elapsed()<400) QCoreApplication::processEvents(QEventLoop::AllEvents,50);
+        send(QEvent::MouseButtonRelease,edgePoint,Qt::LeftButton,Qt::NoButton);
+        if(performed!=QStringList{"favorite:0"}) return 20;
+        // Double-tapping a stack splits it.
+        performed.clear();
+        grid.setItems(QJsonArray{QJsonObject{{"slot",0},{"type",1},{"stack",30},{"name","Wood"}}});
+        for(int tap=0;tap<2;++tap) {
+            send(QEvent::MouseButtonPress,first,Qt::LeftButton,Qt::LeftButton);
+            send(QEvent::MouseButtonRelease,first,Qt::LeftButton,Qt::NoButton);
+        }
+        if(performed!=QStringList{"split:0"}) return 21;
         return 0;
     }
     bool ok;
