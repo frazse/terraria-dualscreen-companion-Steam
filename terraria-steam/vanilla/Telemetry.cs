@@ -1780,6 +1780,46 @@ namespace TerrariaDSVanilla
             return true;
         }
 
+        // With the HUD hidden, the controller's inventory button (Y) cycles the panel's tabs
+        // instead of opening the game's inventory, as in the Android companion. Only a plain
+        // open from gameplay is taken over; chests, shops and conversations behave as usual.
+        private static FieldInfo playerInventoryField;
+        private static Type playerInputType;
+        private static bool inventoryWasOpen, controllerTabs = true;
+
+        private static void InterceptInventoryButton()
+        {
+            if (hudApplied <= 0 || !controllerTabs) return;
+            try
+            {
+                if (Bool(Static("gameMenu"))) return;
+                if (playerInventoryField == null)
+                {
+                    playerInventoryField = main.GetField("playerInventory", Flags);
+                    playerInputType = main.Assembly.GetType("Terraria.GameInput.PlayerInput");
+                    if (playerInventoryField == null || playerInventoryField.FieldType != typeof(bool) || playerInputType == null)
+                        throw new MissingMemberException("Main.playerInventory or PlayerInput");
+                }
+                bool open = (bool)playerInventoryField.GetValue(null);
+                bool opened = open && !inventoryWasOpen;
+                inventoryWasOpen = open;
+                if (!opened || !Bool(Read(playerInputType, null, "UsingGamepad"))) return;
+                var pressed = Read(Read(playerInputType, null, "Triggers"), "JustPressed");
+                if (pressed == null || !Bool(Read(pressed, "Inventory"))) return;
+                var player = Static("LocalPlayer");
+                if (player == null || Int(Read(player, "chest")) != -1 || Int(Read(player, "talkNPC")) != -1) return;
+                // This runs after the game's update and before it draws, so the inventory never shows.
+                playerInventoryField.SetValue(null, false);
+                inventoryWasOpen = false;
+                SendPacket(new { version = 1, kind = "controller", token, action = "next_tab" });
+            }
+            catch (Exception ex)
+            {
+                controllerTabs = false;
+                log("Controller tab cycling disabled: " + ex.Message);
+            }
+        }
+
         private static void ApplyHud(int mask)
         {
             if (hudRequested == 0) return;
@@ -2360,6 +2400,7 @@ namespace TerrariaDSVanilla
                 PumpMap(now);
                 if (profile) { mapTicks += Stopwatch.GetTimestamp()-t; mapCalls++; }
             }
+            InterceptInventoryButton();
             if (now < next) return;
             next = now + 250;
             long started = profile ? Stopwatch.GetTimestamp() : 0;

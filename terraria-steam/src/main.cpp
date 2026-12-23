@@ -1987,6 +1987,15 @@ class Panel : public QWidget {
         for(int i=0;i<bar->count();++i)
             bar->setTabTextColor(i,!tab.isEmpty() && bar->tabText(i)==names.value(tab) ? QColor("#6fd3ff") : QColor());
     }
+    // The controller's inventory button while the HUD is hidden: the next visible tab, in a loop.
+    void cycleTab() {
+        if(detailsPage && detailsPage->isVisible()) detailsPage->hide();
+        const int count=tabs->count();
+        for(int step=1; step<=count; ++step) {
+            const int index=(tabs->currentIndex()+step)%count;
+            if(tabs->isTabVisible(index) && tabs->isTabEnabled(index)) { tabs->setCurrentIndex(index); return; }
+        }
+    }
     void storeOrSell(int slot, int type) {
         if(shopIndex>0 && openChest==-1) sendInventoryRequest({{"kind","shop_sell"},{"slot",slot},{"type",type}});
         else chestRequest("chest_store",{{"slot",slot},{"type",type}});
@@ -2966,6 +2975,9 @@ public:
                 }
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="item_details")
                     showItemDetails(obj);
+                else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="controller" &&
+                         obj.value("action").toString()=="next_tab")
+                    cycleTab();
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="hotbar_result")
                     hotbarResult(obj);
                 else if (connected && d.senderPort()==gamePort && obj.value("kind").toString()=="recipes")

@@ -41,6 +41,7 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [ ] **Edge gestures:** drag an inventory item and hold it at an edge until it glows: top drops it, bottom uses/equips it (potion, crystal, accessory), right sends it to the trash slot, left toggles the ★. Sweeping past an edge without stopping does nothing.
 - [ ] **Double-tap split:** double-tap a stack of 2 or more; half moves to the first free slot.
 - [ ] **Reforge lines:** Details of a reforged weapon or accessory lists the same +/- lines as the game's tooltip, green and red.
+- [ ] **Y cycles tabs:** with the HUD hidden and a controller, press Y in normal play: the panel moves to the next tab and the game's inventory does not appear. With a chest or shop open, Y closes it as usual. Esc on a keyboard still opens the inventory.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)

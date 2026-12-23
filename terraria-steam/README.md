@@ -142,6 +142,8 @@ The Map tab can mark up to 30 waypoints per world. Waypoints need no launch opti
 
 Add `TERRARIADS_HIDE_HUD=1` before the launch wrapper to remove the HUD parts the panel already shows from the game screen: hearts, mana and buffs, the hotbar, and the minimap. To hide only some of them, list them instead, for example `TERRARIADS_HIDE_HUD=bars,minimap`. The names are `bars`, `hotbar` and `minimap`. The breath meter, the inventory, the fullscreen map, chat, NPC dialog and boss bars stay visible. Hiding uses the game's own list of interface layers and changes no settings or saves. The HUD is hidden only in single-player worlds and while the panel is connected. It comes back within about five seconds if the panel closes or stops responding. Buffs cannot be cancelled with a right-click while they are hidden, but opening the inventory shows them again. Hiding and restoring the HUD were seen working on the CachyOS Linux client; the breath meter and the restore after the panel closes still need a focused check.
 
+While the HUD is hidden, the controller's inventory button (Y) switches the panel to its next tab, in a loop, instead of opening the game's inventory. This matches the Android companion. The bridge closes the inventory in the same frame, before the game draws it. Opening chests, shops and NPC conversations works as usual, and so does the keyboard's inventory key. The bumpers already change the hotbar slot in the PC game, so they need nothing extra.
+
 ## Diagnostics
 
 ```bash
@@ -166,9 +168,8 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. Controller use of the panel while the HUD is hidden (bumpers for the hotbar, a button to cycle tabs).
-2. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
-3. Hiding the game's own conversation and shop windows on the top screen while the panel shows them.
+1. Game backgrounds, screen-edge damage and heal flashes, and interface sounds.
+2. Hiding the game's own conversation and shop windows on the top screen while the panel shows them.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 
