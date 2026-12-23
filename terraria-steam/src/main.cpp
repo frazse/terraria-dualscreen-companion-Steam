@@ -2867,6 +2867,7 @@ protected:
     }
 public:
     void tapSound() { uiSound("tick"); }
+    void showTabForTest(int index) { if(index>=0 && index<tabs->count()) tabs->setCurrentIndex(index); }
     Panel(quint16 port, QString session) : token(std::move(session)), patchSignature("TDP\x01"+token.toUtf8()) {
         setWindowTitle("Terraria Dual Screen Steam");
         resize(620,540);
@@ -3300,6 +3301,8 @@ int main(int argc, char **argv)
     parser.addOption({"no-focus", "Open without taking keyboard focus"});
     parser.addOption({"claim-bottom", "Claim Armada Gamescope secondary window"});
     parser.addOption({"self-test", "Test protocol decoding"});
+    parser.addOption({"screenshot", "Save a picture of the panel after a few seconds, then quit (for tests)", "file"});
+    parser.addOption({"screenshot-tab", "Tab to show for --screenshot", "index"});
     parser.process(app);
     if (parser.isSet("self-test")) {
         if (decode(R"({"version":1,"kind":"state","token":"test"})", "test").isEmpty()) return 1;
@@ -3444,6 +3447,15 @@ int main(int argc, char **argv)
             panel.setAttribute(Qt::WA_ShowWithoutActivating);
         }
         if (parser.isSet("fullscreen")) panel.showFullScreen(); else panel.show();
+        if (parser.isSet("screenshot")) {
+            const QString file=parser.value("screenshot");
+            const int tab=parser.value("screenshot-tab").toInt();
+            QTimer::singleShot(1500,&panel,[&panel,tab]{panel.showTabForTest(tab);});
+            QTimer::singleShot(3000,&panel,[&panel,file]{
+                if(!panel.grab().save(file)) qWarning("Could not save %s",qPrintable(file));
+                QCoreApplication::quit();
+            });
+        }
         if (parser.isSet("claim-bottom") && QGuiApplication::platformName() == "xcb") {
             QTimer::singleShot(100, &panel, [&panel] {
                 qInfo("Armada bottom claim: %s", claimBottomWindow(panel.winId()) ? "ok" : "failed");
