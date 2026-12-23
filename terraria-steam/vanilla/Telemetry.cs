@@ -1717,8 +1717,10 @@ namespace TerrariaDSVanilla
 
         // Optional top-screen HUD hiding. Only the parts the panel shows are hidden, and
         // only while the panel is heard from; otherwise the game's own layers return.
-        private const int HudBars = 1, HudHotbar = 2, HudMinimap = 4;
-        private static int hudRequested, hudApplied = -1;
+        private const int HudBars = 1, HudHotbar = 2, HudMinimap = 4, HudDialog = 8;
+        // Applied only while a conversation or a shop is open, which the panel then shows.
+        private const int HudTalking = 16, HudShopping = 32;
+        private static int hudRequested, hudApplied = -1, hudBase;
         private static long panelSeen = -100000;
         private static FieldInfo hudListField, hudNameField, minimapHeight;
         private static IList hudList;
@@ -1729,7 +1731,7 @@ namespace TerrariaDSVanilla
         private static int ParseHud(string value)
         {
             if (string.IsNullOrEmpty(value) || value == "0") return 0;
-            if (value == "1" || value == "all") return HudBars | HudHotbar | HudMinimap;
+            if (value == "1" || value == "all") return HudBars | HudHotbar | HudMinimap | HudDialog;
             int mask = 0;
             foreach (var part in value.Split(','))
             {
@@ -1737,6 +1739,7 @@ namespace TerrariaDSVanilla
                 if (name == "bars") mask |= HudBars;
                 else if (name == "hotbar") mask |= HudHotbar;
                 else if (name == "minimap") mask |= HudMinimap;
+                else if (name == "dialog") mask |= HudDialog;
             }
             return mask;
         }
@@ -1823,6 +1826,17 @@ namespace TerrariaDSVanilla
         private static void ApplyHud(int mask)
         {
             if (hudRequested == 0) return;
+            if ((mask & HudDialog) != 0 && townControl)
+            {
+                // Hide the conversation box and the shop (it is drawn with the inventory)
+                // while the panel's Nearby tab shows them. Signs keep their dialog.
+                var player = Static("LocalPlayer");
+                if (player != null && Int(Read(player, "talkNPC")) != -1)
+                {
+                    mask |= HudTalking;
+                    if (shopControl && Int(Static("npcShop")) > 0) mask |= HudShopping;
+                }
+            }
             var instance = Static("instance");
             var list = instance == null ? null : hudListField.GetValue(instance) as IList;
             if (list == null) return;
@@ -1840,6 +1854,8 @@ namespace TerrariaDSVanilla
                 if (name == "Vanilla: Resource Bars" && (mask & HudBars) != 0) wanted.Add(breathLayer);
                 else if (name == "Vanilla: Hotbar" && (mask & HudHotbar) != 0) continue;
                 else if (name == "Vanilla: Map / Minimap" && (mask & HudMinimap) != 0) continue;
+                else if (name == "Vanilla: NPC / Sign Dialog" && (mask & HudTalking) != 0) continue;
+                else if (name == "Vanilla: Inventory" && (mask & HudShopping) != 0) continue;
                 else wanted.Add(layer);
             }
             list.Clear();
@@ -2401,12 +2417,14 @@ namespace TerrariaDSVanilla
                 if (profile) { mapTicks += Stopwatch.GetTimestamp()-t; mapCalls++; }
             }
             InterceptInventoryButton();
+            // Conversations open and close between state packets; follow them every frame.
+            if ((hudBase & HudDialog) != 0) ApplyHud(hudBase);
             if (now < next) return;
             next = now + 250;
             long started = profile ? Stopwatch.GetTimestamp() : 0;
             try
             {
-                if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0) { ApplyHud(0); ResetMapView(); return; }
+                if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0) { hudBase = 0; ApplyHud(0); ResetMapView(); return; }
                 var player = Static("LocalPlayer");
                 if (player == null)
                 {
@@ -2463,7 +2481,8 @@ namespace TerrariaDSVanilla
                     socket.SendTo(bytes, destination);
                     if (!first) { first = true; log("First state packet sent"); }
                     ReadPanelRequests(player, now);
-                    ApplyHud(now - panelSeen < 5000 ? hudRequested : 0);
+                    hudBase = now - panelSeen < 5000 ? hudRequested : 0;
+                    ApplyHud(hudBase);
                     // A pause from the panel never outlives the panel.
                     if (pausedByPanel && now - panelSeen >= 5000) SetPause(false);
                     TrySendMap(tileX, tileY, now);
