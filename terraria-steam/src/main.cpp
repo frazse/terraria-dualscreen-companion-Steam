@@ -652,11 +652,13 @@ private:
         if(!inv()) return {};
         const QWidget *top=window();
         const QPoint at=mapTo(top,local.toPoint());
-        constexpr int zone=14;
-        if(at.y()<zone) return "top";
-        if(at.y()>top->height()-zone) return "bottom";
-        if(at.x()<zone) return "left";
-        if(at.x()>top->width()-zone) return "right";
+        // Generous bands, so a fingertip reaches them easily. The top and bottom bands do not overlap the
+        // slots; on the sides a slot under the finger still wins (see mouseMoveEvent).
+        constexpr int band=48, side=32;
+        if(at.y()<band) return "top";
+        if(at.y()>top->height()-band) return "bottom";
+        if(at.x()<side) return "left";
+        if(at.x()>top->width()-side) return "right";
         return {};
     }
     void showEdgeGlow() {
@@ -667,7 +669,7 @@ private:
             edgeGlow->setAttribute(Qt::WA_TransparentForMouseEvents);
             edgeGlow->setStyleSheet("background:rgba(111,211,255,170);");
         }
-        constexpr int thick=10;
+        constexpr int thick=16;
         const QRect r=top->rect();
         edgeGlow->setGeometry(armedEdge=="top" ? QRect(0,0,r.width(),thick) : armedEdge=="bottom" ? QRect(0,r.height()-thick,r.width(),thick)
             : armedEdge=="left" ? QRect(0,0,thick,r.height()) : QRect(r.width()-thick,0,thick,r.height()));
@@ -790,7 +792,7 @@ protected:
         dropTab=tabAction(tab,false).isEmpty() ? QString() : tab;
         if(onTabHover) onTabHover(dropTab);
         // An edge arms after a short hold, so passing near it on the way to a slot does nothing.
-        const QString near=edgeAt(e->position());
+        const QString near=dropSlot<0 && dropTab.isEmpty() ? edgeAt(e->position()) : QString();
         const QString side=edgeAction(near,false).isEmpty() ? QString() : near;
         if(side!=edge) {
             edge=side; armedEdge.clear(); showEdgeGlow();
