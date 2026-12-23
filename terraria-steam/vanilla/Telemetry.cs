@@ -172,7 +172,7 @@ namespace TerrariaDSVanilla
         {
             private struct Slot
             {
-                public int Type, Stack, Rare;
+                public int Type, Stack, Rare, Category;
                 public string Name, Use;
                 public bool Favorite, Equip;
 
@@ -200,6 +200,7 @@ namespace TerrariaDSVanilla
                     };
                     if (slot.Type > 0 && equippable != null)
                         slot.Equip = slot.Type == slots[i].Type ? slots[i].Equip : equippable(item);
+                    if (slot.Type > 0) slot.Category = slot.Type == slots[i].Type ? slots[i].Category : ItemCategory(item);
                     // What the item window's Use button does, for the drag-to-bottom-edge gesture.
                     if (slot.Type > 0 && usable != null && i < CursorSlot)
                         slot.Use = slot.Type == slots[i].Type ? slots[i].Use : usable(item);
@@ -212,7 +213,7 @@ namespace TerrariaDSVanilla
                 {
                     var item = slots[i];
                     if (item.Type > 0) result.Add(new { slot = i, type = item.Type, stack = item.Stack,
-                        name = item.Name, rare = item.Rare, favorite = item.Favorite, equip = item.Equip, use = item.Use ?? "",
+                        name = item.Name, rare = item.Rare, favorite = item.Favorite, equip = item.Equip, use = item.Use ?? "", category = item.Category,
                         frames = AnimationFrames(animations, item.Type) });
                 }
                 payload[key] = result;
@@ -617,7 +618,7 @@ namespace TerrariaDSVanilla
         private static MethodInfo sortInventory, sortChest, dropItem, cloneItem, quickHeal, quickMana,
             healPick, manaPick, buffCheck, buffUse, countBuffs, playSound, pendingActions;
         private static FieldInfo favoritedField;
-        private static MethodInfo openContainer;
+        private static MethodInfo openContainer, quickStackAll;
         private static bool[] openableBag;
         private static readonly List<string> itemActions = new List<string>();
         // Permanent upgrades (Life Crystal, Mana Crystal …) by item type: the game's own
@@ -636,6 +637,9 @@ namespace TerrariaDSVanilla
             sortChest = Find(sorting, "SortChest");
             if (sortInventory != null && sortInventory.IsStatic) itemActions.Add("sort");
             if (sortChest != null && sortChest.IsStatic && chestControl) itemActions.Add("chest_sort");
+            // The inventory's "Quick stack to nearby chests" button.
+            quickStackAll = Find(playerType, "QuickStackAllChests");
+            if (quickStackAll != null && !quickStackAll.IsStatic) itemActions.Add("stack_nearby");
             var favorited = itemType.GetField("favorited", Flags);
             if (favorited != null && favorited.FieldType == typeof(bool) && !favorited.IsStatic)
             {
@@ -712,6 +716,13 @@ namespace TerrariaDSVanilla
             {
                 sortInventory.Invoke(null, null);
                 InventoryResult(id, action, null);
+                return;
+            }
+            if (reason == null && action == "stack_nearby")
+            {
+                if (Bool(pendingActions?.Invoke(null, null))) reason = "busy";
+                else { quickStackAll.Invoke(player, null); PlaySoundId(12); }
+                InventoryResult(id, action, reason);
                 return;
             }
             if (reason == null && action == "chest_sort")
@@ -1360,6 +1371,21 @@ namespace TerrariaDSVanilla
                 else reason = "slot";
             }
             InventoryResult(id, action, reason);
+        }
+
+        // Inventory filter chips, as in the Android companion: 1 weapons, 2 tools, 3 armour and
+        // accessories, 4 potions, 5 blocks and walls, 0 anything else.
+        private static int ItemCategory(object item)
+        {
+            if (Int(Read(item, "pick")) > 0 || Int(Read(item, "axe")) > 0 || Int(Read(item, "hammer")) > 0 ||
+                Int(Read(item, "fishingPole")) > 0) return 2;
+            if (Int(Read(item, "damage")) > 0 && Int(Read(item, "ammo")) == 0 && !Bool(Read(item, "consumable"))) return 1;
+            if (Int(Read(item, "headSlot")) >= 0 || Int(Read(item, "bodySlot")) >= 0 || Int(Read(item, "legSlot")) >= 0 ||
+                Bool(Read(item, "accessory"))) return 3;
+            if (Bool(Read(item, "consumable")) && (Int(Read(item, "healLife")) > 0 || Int(Read(item, "healMana")) > 0 ||
+                Int(Read(item, "buffType")) > 0)) return 4;
+            if (Int(Read(item, "createTile")) >= 0 || Int(Read(item, "createWall")) > 0) return 5;
+            return 0;
         }
 
         private static bool Equippable(object item)
@@ -2104,6 +2130,18 @@ namespace TerrariaDSVanilla
                     if (!seenBosses.Add(owner >= 0 ? owner : i)) continue;
                     list.Add(new { kind = "boss", head = boss, x, y, name = Str(Read(healthNpc, "FullName")),
                         life = Int(Read(healthNpc, "life")), lifeMax = Int(Read(healthNpc, "lifeMax")) });
+                }
+                // The world spawn, your bed and where you last died, as on the game's map.
+                list.Add(new { kind = "spawn", head = 0, x = Int(Static("spawnTileX")), y = Int(Static("spawnTileY")), name = "World spawn" });
+                var me = Static("LocalPlayer");
+                if (me != null)
+                {
+                    int bedX = Int(Read(me, "SpawnX")), bedY = Int(Read(me, "SpawnY"));
+                    if (bedX >= 0 && bedY >= 0) list.Add(new { kind = "bed", head = 0, x = bedX, y = bedY, name = "Your bed" });
+                    var death = Read(me, "lastDeathPostion");
+                    if (Bool(Read(me, "showLastDeath")) && death != null)
+                        list.Add(new { kind = "death", head = 0, x = (int)(Convert.ToSingle(Read(death, "X")) / 16f),
+                            y = (int)(Convert.ToSingle(Read(death, "Y")) / 16f), name = "Last death" });
                 }
                 SendPacket(new { version = 1, kind = "map_npcs", token, npcs = list });
             }

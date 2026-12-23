@@ -54,6 +54,10 @@ Add `TERRARIADS_HOTBAR=1` before the launch wrapper to enable hotbar selection i
 
 Add `TERRARIADS_INVENTORY=1` before the launch wrapper to rearrange the inventory in a single-player world. It can be combined with `TERRARIADS_HOTBAR=1`. Tap an item in Inventory, tap **Move**, then tap the destination slot. Tap the item again or **Cancel** to abort. Two different items swap places. Two stacks of the same item combine up to the game's maximum stack, and any remainder stays in the original slot. The coin column accepts only coins and the ammo column only items the game's ammo-slot rule allows. The bridge refuses a move while an item is in use or the mouse cursor holds an item. It also refuses the move if either slot changed since the panel last updated. The cursor slot is never moved. Moves were verified in a live single-player world on the CachyOS Linux client. Proton and Thor verification is pending. The launcher log records whether inventory control was enabled. Terraria 1.4.6.2 has no separate recipe refresh routine, so the log reports that none was found. This option changes your character's inventory, so use a test character first.
 
+### Filter chips and Stack to chests
+
+Chips above the inventory, **All**, **Weapons**, **Tools**, **Armour**, **Potions** and **Blocks**, dim the backpack items of other kinds, as in the Android companion. The hotbar, coins and ammo are never dimmed. While no item is selected and no chest is open, **Stack to chests** runs the game's quick stack to nearby chests, the same as its button next to the inventory. It respects the game's smart-stack setting.
+
 ### Drag and drop
 
 With the same option, you can also drag items instead of tapping **Move**. Press an item and drag it onto another inventory slot, including the trash slot, to move or swap it. The same rules as **Move** apply. You can also drop an item on a tab's label. Inventory → **Equipment** equips it, Inventory → **Chest** stores it in the open chest, and Inventory → **Nearby** sells it while a shop is open. Equipment or Chest → **Inventory** unequips or takes the item. A caption above your finger says what letting go will do, and the target slot or tab is highlighted. Letting go anywhere else does nothing. Each drop uses the same game routine as the matching button.
@@ -128,7 +132,7 @@ A **Chat** tab shows the game's recent chat lines with the game's colours, and i
 
 ## Bestiary
 
-**Bestiary** on the People tab shows the game's bestiary as a grid of portraits in the game's order. Creatures you have not found yet appear as silhouettes. Filters pick enemies, bosses, critters, town NPCs or what you have found, and the line underneath counts your progress. Tap an entry for its details. Each part unlocks by the same rules as the game's bestiary screen: kill count and habitats once the creature is known, then stats, description and drops after enough kills, and drop chances last. The bestiary needs no launch option; without `TERRARIADS_INVENTORY=1` the People tab shows only the bestiary. It has not been checked in the real game yet.
+**Bestiary** on the People tab shows the game's bestiary as a grid of portraits in the game's order. Creatures you have not found yet appear as silhouettes. Filters pick enemies, bosses, critters, town NPCs or what you have found, and the line underneath counts your progress. Tap an entry for its details. Each part unlocks by the same rules as the game's bestiary screen: kill count and habitats once the creature is known, then stats, description and drops after enough kills, and drop chances last. The bestiary needs no launch option; without `TERRARIADS_INVENTORY=1` the People tab shows only the bestiary. It has not been checked in the real game yet. A search box with its own keypad finds creatures you have already found by name.
 
 ## Sounds and flashes
 
@@ -139,6 +143,10 @@ The panel's edges flash red when you take damage, green on a large heal and blue
 ## Map NPCs, bosses and block names
 
 The Map tab shows town NPC heads and boss icons from the game's own textures, chosen with the same routines the game's map uses. Bosses get a health bar; worm bosses share one bar. Tap a head to see the NPC's name, or a boss for its name and life. Hold a finger still on the map for about half a second to see what is at that explored spot. Ores, trees, furniture and other map objects use the game's map hover names; plain blocks, walls and liquids fall back to the tile itself, named after the item that places it (for example "Dirt Block" or "Grass"), and open sky says "Sky". Unexplored spots say so. The NPC list is sent about once a second, only while the Map tab is open. Town NPC heads and long-press names were verified on the CachyOS Linux client. Boss icons and health bars still need a live check.
+
+## Map spawn, bed and death markers
+
+The map shows the world spawn, your bed when you have set one, and where you last died. It uses the game's own map icons, and tapping a marker names it.
 
 ## Map waypoints
 

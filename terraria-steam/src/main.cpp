@@ -59,7 +59,8 @@ class MapView : public QWidget {
     QList<QPoint> marks;
     int selectedMark=-1;
     bool marking=false;
-    struct MapNpc { bool boss; int head,x,y,life,lifeMax; QString name; };
+    // kind is "town", "boss", or a place: "spawn", "bed", "death".
+    struct MapNpc { bool boss; int head,x,y,life,lifeMax; QString name, kind; };
     QList<MapNpc> npcs;
     QString hint;
     QElapsedTimer hintAge;
@@ -135,6 +136,7 @@ public:
     }
     std::function<void(QPoint)> onTileQuery;
     std::function<QImage(bool,int)> headIcon;
+    std::function<QImage(const QString&)> placeIcon;
     void showHint(const QString &text) {
         hint=text; hintAge.restart();
         updateInfo(); update();
@@ -145,7 +147,7 @@ public:
         for(const auto value:list) {
             const auto o=value.toObject();
             npcs.append({o.value("kind").toString()=="boss",o.value("head").toInt(),o.value("x").toInt(),o.value("y").toInt(),
-                         o.value("life").toInt(),o.value("lifeMax").toInt(),o.value("name").toString()});
+                         o.value("life").toInt(),o.value("lifeMax").toInt(),o.value("name").toString(),o.value("kind").toString()});
         }
         if(active) update();
     }
@@ -402,7 +404,8 @@ protected:
         for(const auto &npc:npcs) {
             const QPointF loc=toScreen(QPointF(npc.x,npc.y),target);
             if(!bounds.contains(loc)) continue;
-            const QImage icon=headIcon ? headIcon(npc.boss,npc.head) : QImage();
+            const bool place=npc.kind=="spawn" || npc.kind=="bed" || npc.kind=="death";
+            const QImage icon=place ? (placeIcon ? placeIcon(npc.kind) : QImage()) : headIcon ? headIcon(npc.boss,npc.head) : QImage();
             const qreal size=npc.boss ? 26 : 22;
             QRectF box(0,0,size,size); box.moveCenter(loc);
             if(!icon.isNull()) {
@@ -410,7 +413,7 @@ protected:
                 QRectF dest(QPointF(),scaled); dest.moveCenter(loc);
                 p.drawImage(dest,icon);
             } else {
-                p.setPen(QPen(Qt::black,2)); p.setBrush(npc.boss?QColor("#d9534f"):QColor("#9fd36f"));
+                p.setPen(QPen(Qt::black,2)); p.setBrush(npc.boss||npc.kind=="death"?QColor("#d9534f"):place?QColor("#f3de87"):QColor("#9fd36f"));
                 p.drawEllipse(loc,6,6);
             }
             if(npc.boss && npc.lifeMax>0) {
@@ -518,7 +521,8 @@ class ItemGrid : public QWidget {
     QSet<QString> actions;
     int lastTapSlot=-1;
     QElapsedTimer lastTap;
-    QPushButton *details, *hold, *move, *equip, *trash, *store, *sort, *visibility;
+    int categoryFilter=0;
+    QPushButton *details, *hold, *move, *equip, *trash, *store, *sort, *stackNearby, *visibility;
     QList<bool> hiddenAccessories;
     bool accessoryHidden(int slot) const { return slot>=0 && slot<hiddenAccessories.size() && hiddenAccessories[slot]; }
     bool hotbarControl=false, inventoryControl=false, equipControl=false, trashControl=false, storeControl=false, sortControl=false;
@@ -752,11 +756,13 @@ private:
             items.contains(inspected) && !favorite);
         // The game's own inventory sort; shown while no item is selected.
         sort->setVisible(!moving && sortControl && inv() && !items.contains(inspected));
+        // The game's quick stack to nearby chests; with a chest open the Chest tab has its own.
+        stackNearby->setVisible(!moving && inv() && !storeControl && actions.contains("stack_nearby") && !items.contains(inspected));
         // The game's visibility tick exists on accessory slots only.
         visibility->setVisible(equipment && equipControl && inspected>=3 && inspected<10 && inspected<hiddenAccessories.size());
         visibility->setText(accessoryHidden(inspected) ? "Show" : "Hide");
         int right=width()-4;
-        for(auto *button:{details,hold,move,equip,trash,store,sort,visibility}) {
+        for(auto *button:{details,hold,move,equip,trash,store,sort,stackNearby,visibility}) {
             if(button->isHidden()) continue;
             const int w=qMax(64,button->sizeHint().width());
             button->setGeometry(right-w,height()-34,w,30);
@@ -892,6 +898,9 @@ protected:
                     p.setPen(QColor("#ffe77f"));
                     p.drawText(textArea,Qt::AlignLeft|Qt::AlignTop,"★");
                 }
+                // A filter chip dims backpack items of other kinds, as in the Android companion.
+                if(inv() && categoryFilter>0 && slot>=10 && slot<50 && item.value("category").toInt()!=categoryFilter)
+                    p.fillRect(cell.adjusted(1,1,-1,-1),QColor(18,24,29,190));
                 if(equipment && accessoryHidden(slot)) {
                     p.fillRect(cell.adjusted(1,1,-1,-1),QColor(18,24,29,150));
                     p.setPen(QColor("#a7bac1"));
@@ -910,7 +919,7 @@ protected:
             if(item.value("favorite").toBool()) detail+=" ★";
         }
         int available=width()-12;
-        for(auto *button:{details,hold,move,equip,trash,store,sort,visibility}) if(!button->isHidden()) available=qMin(available,button->x()-12);
+        for(auto *button:{details,hold,move,equip,trash,store,sort,stackNearby,visibility}) if(!button->isHidden()) available=qMin(available,button->x()-12);
         available=qMax(0,available);
         p.drawText(QRect(6,height()-34,available,30),Qt::AlignVCenter,
             fontMetrics().elidedText(detail,Qt::ElideRight,available));
@@ -930,7 +939,8 @@ public:
     // Item window actions by name ("drop", "favorite", "use", "split"), for gestures.
     std::function<void(const QString&,int,int)> onItemAction;
     std::function<void()> onDragStart;
-    void setItemActions(const QSet<QString> &next) { actions=next; }
+    void setCategoryFilter(int category) { if(categoryFilter!=category) { categoryFilter=category; update(); } }
+    void setItemActions(const QSet<QString> &next) { if(actions==next) return; actions=next; updateActions(); update(); }
     std::function<void(const QString&)> onTabHover;
     QPointF slotCenterForTest(int slot) const {
         const auto area=slotArea();
@@ -951,6 +961,8 @@ public:
         trash=new QPushButton("Trash",this);
         store=new QPushButton("Store",this);
         sort=new QPushButton("Sort",this);
+        stackNearby=new QPushButton("Stack to chests",this); stackNearby->hide();
+        connect(stackNearby,&QPushButton::clicked,this,[this]{ if(onItemAction) onItemAction("stack_nearby",-1,0); });
         visibility=new QPushButton("Hide",this); visibility->hide();
         connect(visibility,&QPushButton::clicked,this,[this]{ if(onVisibility && inspected>=3 && inspected<10) onVisibility(inspected); });
         details->hide(); hold->hide(); move->hide(); equip->hide(); trash->hide(); store->hide(); sort->hide();
@@ -1214,6 +1226,7 @@ class Panel : public QWidget {
     QJsonArray inventoryData, gearData, dyeData, trashData, chestData;
     ItemGrid *chestGrid=nullptr;
     QTabWidget *tabs=nullptr;
+    QWidget *inventoryPage=nullptr;
     QWidget *chestPage=nullptr;
     QPushButton *chestSort=nullptr;
     QLabel *chestTitle=nullptr;
@@ -1396,7 +1409,7 @@ class Panel : public QWidget {
         if(id!=-1) {
             chestTitle->setText(containerName(id,{}));
             if(!wasOpen) tabs->setCurrentWidget(chestPage);
-        } else if(tabs->currentWidget()==chestPage) tabs->setCurrentWidget(inventory);
+        } else if(tabs->currentWidget()==chestPage) tabs->setCurrentWidget(inventoryPage);
     }
     int selected=-1;
     QLabel *location;
@@ -1827,7 +1840,7 @@ class Panel : public QWidget {
                 : action=="store" ? "Stored in "+containerName(openChest,chestName)
                 : action=="loot" ? "Looted all" : action=="deposit" ? "Deposited all"
                 : action=="stack" ? "Quick stacked" : action=="restock" ? "Restocked"
-                : action=="sort" || action=="chest_sort" ? "Sorted" : action=="favorite" ? "Favourite changed"
+                : action=="sort" || action=="chest_sort" ? "Sorted" : action=="stack_nearby" ? "Stacked into nearby chests" : action=="favorite" ? "Favourite changed"
                 : action=="visibility" ? "Visibility changed" : action=="pet" ? "Pet toggled" : action=="light" ? "Light pet toggled"
                 : action=="loadout" ? "Loadout switched" : action=="buff" ? "Buff ended" : action=="banner" ? "Banner claimed"
                 : action=="split" ? "Stack split" : action=="drop" ? "Dropped" : action=="use" ? "Done"
@@ -2190,7 +2203,7 @@ class Panel : public QWidget {
         const int index=tabs->indexOf(nearbyPage);
         const bool wasVisible=tabs->isTabVisible(index);
         tabs->setTabVisible(index,control && (!nearby.isEmpty() || talker>=0));
-        if(!tabs->isTabVisible(index) && wasVisible && tabs->currentWidget()==nearbyPage) tabs->setCurrentWidget(inventory);
+        if(!tabs->isTabVisible(index) && wasVisible && tabs->currentWidget()==nearbyPage) tabs->setCurrentWidget(inventoryPage);
         // A conversation started in the game brings its tab forward, as a chest does.
         if(talker>=0 && talker!=talkingTo) tabs->setCurrentWidget(nearbyPage);
         talkingTo=talker;
@@ -2456,6 +2469,7 @@ class Panel : public QWidget {
     QListWidget *bestiaryGrid=nullptr;
     QLabel *bestiaryInfo=nullptr;
     QButtonGroup *bestiaryFilters=nullptr;
+    QLineEdit *bestiarySearch=nullptr;
     QTimer portraitLoader;
     int bestiaryRequest=0, bestiaryPage=0;
     bool bestiaryControl=false;
@@ -2508,6 +2522,9 @@ class Panel : public QWidget {
             const int netId=row.at(0).toInt(), unlock=row.at(3).toInt();
             const QString category=row.at(5).toString(), name=row.at(6).toString();
             if(filter=="found" ? unlock==0 : filter!="all" && filter!=category) continue;
+            // Search finds creatures you have found by name; unknown ones stay hidden.
+            const QString query=bestiarySearch ? bestiarySearch->text().trimmed() : QString();
+            if(!query.isEmpty() && (!unlock || !name.contains(query,Qt::CaseInsensitive))) continue;
             auto *item=new QListWidgetItem(unlock ? name : "???");
             item->setSizeHint(QSize(80,86));
             item->setTextAlignment(Qt::AlignHCenter|Qt::AlignTop);
@@ -2589,6 +2606,32 @@ class Panel : public QWidget {
         detailText->setHtml(html);
         detailText->verticalScrollBar()->setValue(0);
     }
+    // The panel never takes keyboard focus from the game, so search boxes get their own keypad.
+    QWidget *makeKeypad(QLineEdit *target) {
+        auto *keypad=new QWidget;
+        auto *keyGrid=new QGridLayout(keypad);
+        keyGrid->setContentsMargins(0,0,0,0); keyGrid->setSpacing(2);
+        const QStringList keyRows{"QWERTYUIOP","ASDFGHJKL","ZXCVBNM"};
+        for(int row=0; row<keyRows.size(); ++row) for(int col=0; col<keyRows[row].size(); ++col) {
+            const QString key=keyRows[row].mid(col,1);
+            auto *button=new QPushButton(key);
+            button->setFocusPolicy(Qt::NoFocus); button->setMinimumHeight(30);
+            keyGrid->addWidget(button,row,col);
+            connect(button,&QPushButton::clicked,this,[target,key]{target->setText(target->text()+key.toLower());});
+        }
+        const std::pair<const char*,int> special[]{{"Space",0},{"⌫",1},{"Clear",2}};
+        for(const auto &[label,action]:special) {
+            auto *button=new QPushButton(label);
+            button->setFocusPolicy(Qt::NoFocus); button->setMinimumHeight(30);
+            keyGrid->addWidget(button,2,7+action);
+            connect(button,&QPushButton::clicked,this,[target,action=action]{
+                QString text=target->text();
+                if(action==0) text+=' '; else if(action==1) text.chop(1); else text.clear();
+                target->setText(text);
+            });
+        }
+        return keypad;
+    }
     QWidget *buildBestiaryView() {
         bestiaryView=new QWidget;
         auto *layout=new QVBoxLayout(bestiaryView);
@@ -2603,6 +2646,21 @@ class Panel : public QWidget {
         }
         connect(bestiaryFilters,&QButtonGroup::buttonClicked,this,[this]{filterBestiary();});
         layout->addLayout(filters);
+        auto *searchRow=new QHBoxLayout;
+        bestiarySearch=new QLineEdit;
+        bestiarySearch->setPlaceholderText("Search creatures");
+        bestiarySearch->setReadOnly(true);
+        bestiarySearch->setFocusPolicy(Qt::NoFocus);
+        bestiarySearch->setMinimumHeight(32);
+        auto *bestiaryKeys=new QPushButton("Keys");
+        bestiaryKeys->setCheckable(true); bestiaryKeys->setMinimumHeight(32);
+        searchRow->addWidget(bestiarySearch,1); searchRow->addWidget(bestiaryKeys);
+        layout->addLayout(searchRow);
+        auto *bestiaryKeypad=makeKeypad(bestiarySearch);
+        bestiaryKeypad->hide();
+        layout->addWidget(bestiaryKeypad);
+        connect(bestiaryKeys,&QPushButton::toggled,bestiaryKeypad,&QWidget::setVisible);
+        connect(bestiarySearch,&QLineEdit::textChanged,this,[this]{filterBestiary();});
         bestiaryGrid=new QListWidget;
         bestiaryGrid->setViewMode(QListView::IconMode);
         bestiaryGrid->setIconSize(QSize(44,44));
@@ -2899,6 +2957,13 @@ public:
             saveWaypoints();
         });
         map->onMark=[this](QPoint tile){addWaypoint(tile);};
+        map->placeIcon=[this](const QString &kind){
+            const QString key=kind=="spawn" ? "UI/SpawnPoint" : kind=="bed" ? "UI/SpawnBed" : "MapDeath";
+            if(auto *cached=icons.object(key)) return *cached;
+            const QImage image=readTerrariaTexture(QDir(images).filePath(key+".xnb"));
+            icons.insert(key,new QImage(image),qMax(256,int(image.sizeInBytes())));
+            return image;
+        };
         map->headIcon=[this](bool boss,int head){
             const QString key=QString(boss?"NPC_Head_Boss_%1":"NPC_Head_%1").arg(head);
             if(auto *cached=icons.object(key)) return *cached;
@@ -2918,7 +2983,21 @@ public:
         mapInfo->setAlignment(Qt::AlignCenter);
         map->onInfo=[mapInfo](const QString &info){mapInfo->setText(info);};
         mapLayout->addWidget(mapInfo);
-        tabs->addTab(inventory, "Inventory");
+        inventoryPage=new QWidget;
+        auto *inventoryLayout=new QVBoxLayout(inventoryPage);
+        inventoryLayout->setContentsMargins(0,0,0,0); inventoryLayout->setSpacing(4);
+        auto *chips=new QHBoxLayout;
+        auto *chipGroup=new QButtonGroup(this);
+        int chipIndex=0;
+        for(const char *label:{"All","Weapons","Tools","Armour","Potions","Blocks"}) {
+            auto *chip=new QPushButton(label);
+            chip->setCheckable(true); chip->setMinimumHeight(30); chip->setChecked(chipIndex==0);
+            chipGroup->addButton(chip,chipIndex++); chips->addWidget(chip);
+        }
+        connect(chipGroup,&QButtonGroup::idClicked,this,[this](int id){inventory->setCategoryFilter(id);});
+        inventoryLayout->addLayout(chips);
+        inventoryLayout->addWidget(inventory,1);
+        tabs->addTab(inventoryPage, "Inventory");
         auto *gearPage=new QWidget;
         auto *gearLayout=new QVBoxLayout(gearPage);
         gearLayout->setContentsMargins(0,0,0,0); gearLayout->setSpacing(4);
@@ -2963,28 +3042,7 @@ public:
         bannersButton->setCheckable(true); bannersButton->setMinimumHeight(32); bannersButton->hide();
         searchRow->addWidget(recipeSearch,1); searchRow->addWidget(keysButton); searchRow->addWidget(bannersButton);
         craftLayout->addLayout(searchRow);
-        auto *keypad=new QWidget;
-        auto *keyGrid=new QGridLayout(keypad);
-        keyGrid->setContentsMargins(0,0,0,0); keyGrid->setSpacing(2);
-        const QStringList keyRows{"QWERTYUIOP","ASDFGHJKL","ZXCVBNM"};
-        for(int row=0; row<keyRows.size(); ++row) for(int col=0; col<keyRows[row].size(); ++col) {
-            const QString key=keyRows[row].mid(col,1);
-            auto *button=new QPushButton(key);
-            button->setFocusPolicy(Qt::NoFocus); button->setMinimumHeight(30);
-            keyGrid->addWidget(button,row,col);
-            connect(button,&QPushButton::clicked,this,[this,key]{recipeSearch->setText(recipeSearch->text()+key.toLower());});
-        }
-        const std::pair<const char*,int> special[]{{"Space",0},{"⌫",1},{"Clear",2}};
-        for(const auto &[label,action]:special) {
-            auto *button=new QPushButton(label);
-            button->setFocusPolicy(Qt::NoFocus); button->setMinimumHeight(30);
-            keyGrid->addWidget(button,2,7+action);
-            connect(button,&QPushButton::clicked,this,[this,action=action]{
-                QString text=recipeSearch->text();
-                if(action==0) text+=' '; else if(action==1) text.chop(1); else text.clear();
-                recipeSearch->setText(text);
-            });
-        }
+        auto *keypad=makeKeypad(recipeSearch);
         keypad->hide();
         craftLayout->addWidget(keypad);
         connect(keysButton,&QPushButton::toggled,keypad,&QWidget::setVisible);
