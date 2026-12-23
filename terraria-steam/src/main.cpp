@@ -1209,6 +1209,89 @@ private:
     bool held=false, dragged=false, replaying=false;
 };
 
+// A backdrop for where the player is, after the Android companion's biome scene: the
+// biome's sky colours, rolling hills on the surface, stars at night, rain, and rock
+// underground. Dimmed so the panel stays readable.
+class Backdrop {
+    struct Theme { QColor top, bottom, far, near; };
+    static Theme theme(const QString &zone, bool day) {
+        if(zone=="underworld") return {QColor("#200808"),QColor("#a02808"),QColor("#5a1408"),QColor("#2a0804")};
+        if(zone=="dungeon") return {QColor("#0c1230"),QColor("#2a3a6a"),QColor("#243257"),QColor("#161e3a")};
+        if(zone=="mushroom") return {QColor("#0a1a3a"),QColor("#1a3a6a"),QColor("#2a4a8a"),QColor("#143060")};
+        if(zone=="caverns") return {QColor("#1c1c24"),QColor("#3c3c4c"),QColor("#2c2c38"),QColor("#181820")};
+        if(zone=="underground") return {QColor("#2a2018"),QColor("#54402c"),QColor("#3a2c20"),QColor("#241a12")};
+        if(zone=="space") return {QColor("#02030c"),QColor("#0c1448"),QColor("#141c50"),QColor("#0a1034")};
+        if(zone=="corruption") return {QColor("#3a2a58"),QColor("#7a5aa0"),QColor("#4a2f6a"),QColor("#2a1a44")};
+        if(zone=="crimson") return {QColor("#5a1018"),QColor("#a8383a"),QColor("#7a2a2a"),QColor("#4a1414")};
+        Theme t;
+        if(zone=="hallow") t={QColor("#8ec6ff"),QColor("#ffd0f0"),QColor("#b68ee0"),QColor("#7ad0c0")};
+        else if(zone=="jungle") t={QColor("#4fb06a"),QColor("#c2f0a0"),QColor("#2f7a3a"),QColor("#17562a")};
+        else if(zone=="snow") t={QColor("#9cc4ee"),QColor("#e8f4ff"),QColor("#c7dcef"),QColor("#eaf5ff")};
+        else if(zone=="desert") t={QColor("#7ab8e8"),QColor("#f4e2a8"),QColor("#d8b66a"),QColor("#bf8f45")};
+        else if(zone=="ocean") t={QColor("#6ab0f0"),QColor("#cdeeff"),QColor("#4a98d8"),QColor("#f0dc9c")};
+        else t={QColor("#5fa4e8"),QColor("#bfe3ff"),QColor("#4f8a5a"),QColor("#2f6a3c")};
+        if(!day) for(QColor *c:{&t.top,&t.bottom,&t.far,&t.near}) *c=c->darker(320);
+        return t;
+    }
+public:
+    QString zone="forest";
+    bool day=true, rain=false, deep=false;
+    bool set(const QJsonObject &env) {
+        const QString nextZone=env.value("zone").toString("forest");
+        const bool nextDay=env.value("day").toBool(true), nextRain=env.value("rain").toBool(), nextDeep=env.value("deep").toBool();
+        if(nextZone==zone && nextDay==day && nextRain==rain && nextDeep==deep) return false;
+        zone=nextZone; day=nextDay; rain=nextRain; deep=nextDeep;
+        return true;
+    }
+    void paint(QPainter &p, const QRect &r) const {
+        const Theme t=theme(zone,day);
+        QLinearGradient sky(r.topLeft(),r.bottomLeft());
+        sky.setColorAt(0,t.top); sky.setColorAt(1,t.bottom);
+        p.fillRect(r,sky);
+        const bool surface=!deep && zone!="dungeon" && zone!="space";
+        if((!day && surface) || zone=="space" || zone=="mushroom") {
+            // Fixed stars, so the sky does not flicker between repaints.
+            quint32 seed=12345;
+            p.setPen(Qt::NoPen);
+            for(int i=0;i<70;++i) {
+                seed=seed*1103515245u+12345u; const int x=r.x()+int(seed%quint32(qMax(1,r.width())));
+                seed=seed*1103515245u+12345u; const int y=r.y()+int(seed%quint32(qMax(1,r.height()*2/3)));
+                p.setBrush(QColor(255,255,255,zone=="mushroom" ? 90 : 160));
+                p.drawEllipse(QPointF(x,y),1.2,1.2);
+            }
+        }
+        const auto hills=[&](QColor color,double base,double amplitude,double wave,double phase){
+            QPainterPath path(QPointF(r.left(),r.bottom()));
+            for(int x=r.left(); x<=r.right()+8; x+=8)
+                path.lineTo(x,r.top()+r.height()*base-amplitude*(std::sin(x*wave+phase)+0.5*std::sin(x*wave*2.3+phase*1.7)));
+            path.lineTo(r.right()+8,r.bottom()); path.closeSubpath();
+            p.fillPath(path,color);
+        };
+        if(surface) {
+            hills(t.far,0.72,26,0.011,0.4);
+            hills(t.near,0.84,18,0.017,2.1);
+        } else {
+            // Rock: jagged ceiling and floor.
+            QPainterPath ceiling(r.topLeft());
+            for(int x=r.left(); x<=r.right()+24; x+=24) ceiling.lineTo(x,r.top()+18+((x/24)%3)*12);
+            ceiling.lineTo(r.right()+24,r.top()); ceiling.closeSubpath();
+            p.fillPath(ceiling,t.near);
+            hills(t.far,0.9,14,0.03,1.0);
+        }
+        if(rain && surface) {
+            p.setPen(QPen(QColor(200,220,255,70),1));
+            quint32 seed=777;
+            for(int i=0;i<90;++i) {
+                seed=seed*1103515245u+12345u; const int x=r.x()+int(seed%quint32(qMax(1,r.width())));
+                seed=seed*1103515245u+12345u; const int y=r.y()+int(seed%quint32(qMax(1,r.height())));
+                p.drawLine(x,y,x-4,y+14);
+            }
+        }
+        // Dim it so text and slots stay readable over it.
+        p.fillRect(r,QColor(12,16,20,150));
+    }
+};
+
 class Panel : public QWidget {
     QString token;
     QByteArray patchSignature;
@@ -1414,6 +1497,9 @@ class Panel : public QWidget {
     int selected=-1;
     QLabel *location;
     bool connected=false;
+    // Optional biome backdrop behind the whole panel (TERRARIADS_BACKGROUND=1).
+    bool backdropOn=qEnvironmentVariable("TERRARIADS_BACKGROUND")=="1";
+    Backdrop backdrop;
     // Interface sounds go to the game, which plays its own; flashes follow life and mana.
     FlashOverlay *flashes=nullptr;
     int lastHp=-1, lastMana=-1;
@@ -1671,6 +1757,7 @@ class Panel : public QWidget {
     int openDetails(const QString &heading, const QString &loading) {
         if(!detailsPage) {
             detailsPage=new QWidget(this);
+            detailsPage->setObjectName("detailsPage");
             detailsPage->installEventFilter(this);
             auto *layout=new QVBoxLayout(detailsPage);
             detailText=new QTextBrowser;
@@ -2029,6 +2116,7 @@ class Panel : public QWidget {
         status->setText(obj.value("dead").toBool() ? "Respawning" : showFeedback ? actionFeedback :
                         controls.isEmpty() ? "Live · read-only" : "Live · "+controls.join(" + ")+" control");
         watchVitals(obj);
+        if(backdropOn && obj.contains("env") && backdrop.set(obj.value("env").toObject())) update();
         if(!onMapTab) {
             stats->setText("Defense  " + QString::number(obj.value("defense").toInt()));
             setBar(hp, obj, "health", "maxHealth", "HP");
@@ -2867,6 +2955,13 @@ protected:
     }
 public:
     void tapSound() { uiSound("tick"); }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        if(!backdropOn) return;
+        QPainter p(this);
+        backdrop.paint(p,rect());
+    }
+public:
     void showTabForTest(int index) { if(index>=0 && index<tabs->count()) tabs->setCurrentIndex(index); }
     Panel(quint16 port, QString session) : token(std::move(session)), patchSignature("TDP\x01"+token.toUtf8()) {
         setWindowTitle("Terraria Dual Screen Steam");
@@ -2876,7 +2971,18 @@ public:
         QApplication::setFont(QFont("Sans Serif", 12));
         setFont(QApplication::font());
         flashes=new FlashOverlay(this);
-        setStyleSheet("QWidget{background:#1b2229;color:#edf1f3;} QTabBar::tab{padding:10px 14px;background:#282f38;} QTabBar::tab:selected{background:#36564b;} QPushButton:checked{background:#36564b;border:1px solid #6fbf9a;} QProgressBar{border:1px solid #53606a;border-radius:4px;text-align:center;min-height:26px;} QProgressBar#hp::chunk{background:#9e4f54;} QProgressBar#mana::chunk{background:#466ba1;}");
+        if(!backdropOn) setStyleSheet("QWidget{background:#1b2229;color:#edf1f3;} QTabBar::tab{padding:10px 14px;background:#282f38;} QTabBar::tab:selected{background:#36564b;} QPushButton:checked{background:#36564b;border:1px solid #6fbf9a;} QProgressBar{border:1px solid #53606a;border-radius:4px;text-align:center;min-height:26px;} QProgressBar#hp::chunk{background:#9e4f54;} QProgressBar#mana::chunk{background:#466ba1;}");
+        // Over the backdrop the pages are see-through; controls keep their own panels.
+        else setStyleSheet("QWidget{background:transparent;color:#edf1f3;} "
+            "QPushButton{background:rgba(40,47,56,235);border:1px solid #4a5661;border-radius:4px;padding:5px 10px;} "
+            "QPushButton:pressed{background:#36564b;} QPushButton:disabled{color:#6b7780;} "
+            "QPushButton:checked{background:#36564b;border:1px solid #6fbf9a;} "
+            "QListWidget,QTextBrowser,QLineEdit,QComboBox{background:rgba(20,26,32,225);border:1px solid #3a4650;} "
+            "QComboBox QAbstractItemView{background:#1b2229;} QWidget#detailsPage{background:#1b2229;} "
+            "QTabWidget::pane{background:rgba(22,28,34,140);border:none;} "
+            "QTabBar::tab{padding:10px 14px;background:rgba(40,47,56,220);} QTabBar::tab:selected{background:#36564b;} "
+            "QProgressBar{border:1px solid #53606a;border-radius:4px;text-align:center;min-height:26px;background:rgba(20,26,32,200);} "
+            "QProgressBar#hp::chunk{background:#9e4f54;} QProgressBar#mana::chunk{background:#466ba1;}");
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(10,10,10,10);
         layout->setSpacing(6);

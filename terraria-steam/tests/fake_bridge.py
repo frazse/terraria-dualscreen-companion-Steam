@@ -15,6 +15,8 @@ parser.add_argument("--port", type=int, required=True, help="the panel's UDP por
 parser.add_argument("--seconds", type=float, default=6)
 parser.add_argument("--zone", default="forest", help="environment reported for the backdrop")
 parser.add_argument("--night", action="store_true")
+parser.add_argument("--rain", action="store_true")
+parser.add_argument("--deep", action="store_true")
 args = parser.parse_args()
 token = os.environ.get("TERRARIADS_TOKEN", "")
 if len(token) < 16:
@@ -45,7 +47,7 @@ while time.time() < end:
              "trashControl": True, "chestControl": True, "craftControl": True, "itemActions":
              ["sort", "favorite", "drop", "split", "use", "stack_nearby"], "inventory": inventory,
              "buffs": [], "buffDetails": [], "info": [], "chestId": -1, "dead": False,
-             "env": {"zone": args.zone, "day": not args.night, "rain": False}}
+             "env": {"zone": args.zone, "day": not args.night, "rain": args.rain, "deep": args.deep}}
     sock.sendto(json.dumps(state).encode(), ("127.0.0.1", args.port))
     health = 100 if health < 100 else 92
     try:

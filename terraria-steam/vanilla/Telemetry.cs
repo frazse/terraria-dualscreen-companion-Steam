@@ -1409,6 +1409,29 @@ namespace TerrariaDSVanilla
             InventoryResult(id, action, reason);
         }
 
+        // Where the player is, for the panel's backdrop: the most specific biome first, as the
+        // game's own background picks it, then the depth layer.
+        private static readonly string[][] ZoneOrder = {
+            new[] { "underworld", "ZoneUnderworldHeight" }, new[] { "dungeon", "ZoneDungeon" },
+            new[] { "mushroom", "ZoneGlowshroom" }, new[] { "corruption", "ZoneCorrupt" },
+            new[] { "crimson", "ZoneCrimson" }, new[] { "hallow", "ZoneHallow" }, new[] { "jungle", "ZoneJungle" },
+            new[] { "snow", "ZoneSnow" }, new[] { "desert", "ZoneDesert" }, new[] { "ocean", "ZoneBeach" },
+            new[] { "space", "ZoneSkyHeight" }, new[] { "caverns", "ZoneRockLayerHeight" },
+            new[] { "underground", "ZoneDirtLayerHeight" } };
+
+        private static object Surroundings(object player)
+        {
+            string zone = "forest";
+            bool deep = Bool(Read(player, "ZoneRockLayerHeight")) || Bool(Read(player, "ZoneDirtLayerHeight"));
+            foreach (var pair in ZoneOrder)
+            {
+                if (!Bool(Read(player, pair[1]))) continue;
+                zone = pair[0];
+                break;
+            }
+            return new { zone, deep = deep || zone == "underworld", day = Bool(Static("dayTime")), rain = Bool(Static("raining")) };
+        }
+
         // Inventory filter chips, as in the Android companion: 1 weapons, 2 tools, 3 armour and
         // accessories, 4 potions, 5 blocks and walls, 0 anything else.
         private static int ItemCategory(object item)
@@ -2550,6 +2573,7 @@ namespace TerrariaDSVanilla
                 }
                 // Conversations change with every button, so they go in each state packet.
                 WriteTown(player, payload);
+                payload["env"] = Surroundings(player);
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Encode(payload));
                 if (bytes.Length <= 60000)
                 {

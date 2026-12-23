@@ -51,6 +51,7 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [ ] **Bestiary search:** Keys → type part of a found creature's name; the grid narrows to matches.
 - [ ] **Bestiary habitats:** the habitat list holds the habitats of found creatures (Surface, Jungle …); picking one narrows the grid.
 - [ ] **Item lookup:** Craft → Keys, type "bar", Look up: matching items with icons; tapping one shows what makes it and what it is used in. Talking to the Guide shows Recipe lookup, which opens Craft with the keypad.
+- [ ] **Biome backdrop:** with `TERRARIADS_BACKGROUND=1`, the panel shows a sky for the biome you are in (try forest, jungle, snow, underground, night, rain); text, buttons and slots stay readable; the Details page is opaque.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)

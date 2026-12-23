@@ -140,6 +140,10 @@ As in the Android companion, the panel plays the game's own interface sounds thr
 
 The panel's edges flash red when you take damage, green on a large heal and blue on a large mana change, fading within half a second. Set `TERRARIADS_FLASHES=0` to turn the flashes off.
 
+## Biome backdrop (optional)
+
+Set `TERRARIADS_BACKGROUND=1` before the launch wrapper to draw a backdrop behind the panel for where the player is, after the Android companion's biome scene. The bridge reports the biome (forest, jungle, snow, desert, ocean, corruption, crimson, hallow, mushroom, dungeon, space, underground, caverns, underworld), day or night, and rain. The panel draws the biome's sky colours with rolling hills on the surface, stars at night, rain streaks and rock below ground. It is dimmed, and the pages become see-through while the buttons, lists and slots keep their own panels. It repaints only when the surroundings change. Unlike upstream, it does not use the game's background textures yet. It is off by default until it has been looked at on the Thor.
+
 ## Map NPCs, bosses and block names
 
 The Map tab shows town NPC heads and boss icons from the game's own textures, chosen with the same routines the game's map uses. Bosses get a health bar; worm bosses share one bar. Tap a head to see the NPC's name, or a boss for its name and life. Hold a finger still on the map for about half a second to see what is at that explored spot. Ores, trees, furniture and other map objects use the game's map hover names; plain blocks, walls and liquids fall back to the tile itself, named after the item that places it (for example "Dirt Block" or "Grass"), and open sky says "Sky". Unexplored spots say so. The NPC list is sent about once a second, only while the Map tab is open. Town NPC heads and long-press names were verified on the CachyOS Linux client. Boss icons and health bars still need a live check.
@@ -182,7 +186,7 @@ dotnet build terraria-steam/vanilla/TerrariaDSLauncher.csproj -c Release
 
 Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, waypoint and HUD hiding controls on Proton and Thor, and refine the touch layout there. Measure map overhead with repeat vanilla and companion runs at matching route and capture lengths. Compared with the [Android companion](https://github.com/Skifchara/terraria-dualscreen-companion) this port still lacks, roughly in planned order:
 
-1. Animated biome backgrounds behind the panel (upstream draws the game's background layers for where the player is).
+1. The biome backdrop uses drawn colours and hills instead of the game's own background layers, and it is opt-in.
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 
