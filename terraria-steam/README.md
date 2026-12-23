@@ -132,7 +132,7 @@ A **Chat** tab shows the game's recent chat lines with the game's colours, and i
 
 ## Bestiary
 
-**Bestiary** on the People tab shows the game's bestiary as a grid of portraits in the game's order. Creatures you have not found yet appear as silhouettes. Filters pick enemies, bosses, critters, town NPCs or what you have found, and the line underneath counts your progress. Tap an entry for its details. Each part unlocks by the same rules as the game's bestiary screen: kill count and habitats once the creature is known, then stats, description and drops after enough kills, and drop chances last. The bestiary needs no launch option; without `TERRARIADS_INVENTORY=1` the People tab shows only the bestiary. It has not been checked in the real game yet. A search box with its own keypad finds creatures you have already found by name.
+**Bestiary** on the People tab shows the game's bestiary as a grid of portraits in the game's order. Creatures you have not found yet appear as silhouettes. Filters pick enemies, bosses, critters, town NPCs or what you have found, and the line underneath counts your progress. Tap an entry for its details. Each part unlocks by the same rules as the game's bestiary screen: kill count and habitats once the creature is known, then stats, description and drops after enough kills, and drop chances last. The bestiary needs no launch option; without `TERRARIADS_INVENTORY=1` the People tab shows only the bestiary. Verified on the Thor. A search box with its own keypad finds creatures you have already found by name, and a habitat list narrows the grid to creatures found in that habitat.
 
 ## Sounds and flashes
 

@@ -49,6 +49,7 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 - [ ] **Stack to chests:** with nothing selected and no chest open, Stack to chests moves matching items into nearby chests like the game's button.
 - [ ] **Map markers:** the world spawn, your bed and your last death show with the game's icons; tapping one names it.
 - [ ] **Bestiary search:** Keys → type part of a found creature's name; the grid narrows to matches.
+- [ ] **Bestiary habitats:** the habitat list holds the habitats of found creatures (Surface, Jungle …); picking one narrows the grid.
 - [ ] **HUD restore:** close the panel; within about five seconds the game's own bars, hotbar and minimap come back.
 
 ## Thor (Proton and Linux client)

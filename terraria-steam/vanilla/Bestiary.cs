@@ -60,7 +60,16 @@ namespace TerrariaDSVanilla
             return languageValue == null ? key : Str(languageValue.Invoke(null, new object[] { key }));
         }
 
-        // Compact rows: [netId, type, frames, unlock, kills, category, name]; names of unknown entries are withheld.
+        // The habitats an entry lists on its bestiary page, by display name.
+        private static List<string> Habitats(object entry)
+        {
+            var info = (Read(entry, "Info") as IList)?.Cast<object>() ?? Enumerable.Empty<object>();
+            return info.Where(e => e.GetType().GetMethod("GetDisplayNameKey", Flags) != null && !Bool(Read(e, "HideInPortraitInfo")))
+                .Select(e => Text(Str(e.GetType().GetMethod("GetDisplayNameKey", Flags).Invoke(e, null)))).Distinct().ToList();
+        }
+
+        // Compact rows: [netId, type, frames, unlock, kills, category, name, habitats]; names and
+        // habitats of unknown entries are withheld. Habitats index the page's habitat name table.
         private static void SendBestiary(Dictionary<string, object> request)
         {
             int id = Int(request["requestId"]), page = Math.Max(0, Int(request["page"]));
@@ -71,6 +80,8 @@ namespace TerrariaDSVanilla
                 var samples = NpcSamples();
                 var frames = Static("npcFrameCount") as int[];
                 var rows = new List<object[]>();
+                var habitatNames = new List<string>();
+                var habitatIndex = new Dictionary<string, int>();
                 int known = 0, total = 0;
                 var listed = new List<Tuple<int, object>>();
                 foreach (var entry in entries.Cast<object>())
@@ -88,11 +99,17 @@ namespace TerrariaDSVanilla
                     int netId = Int(Read(InfoElement(entry, "NPCNetIdBestiaryInfoElement"), "NetId"));
                     if (samples == null || !samples.TryGetValue(netId, out object sample)) continue;
                     int type = Int(Read(sample, "type")), unlock = UnlockLevel(entry);
+                    var places = new List<int>();
+                    if (unlock > 0) foreach (var habitat in Habitats(entry))
+                    {
+                        if (!habitatIndex.TryGetValue(habitat, out int index)) { index = habitatNames.Count; habitatIndex[habitat] = index; habitatNames.Add(habitat); }
+                        places.Add(index);
+                    }
                     rows.Add(new object[] { netId, type, frames != null && type >= 0 && type < frames.Length ? frames[type] : 1, unlock,
-                        unlock > 0 ? KillCount(sample) : 0, Category(entry, sample), unlock > 0 ? Str(Read(sample, "FullName")) : "" });
+                        unlock > 0 ? KillCount(sample) : 0, Category(entry, sample), unlock > 0 ? Str(Read(sample, "FullName")) : "", places });
                 }
                 bool more = (page + 1) * BestiaryPage < listed.Count;
-                SendPacket(new { version = 1, kind = "bestiary", token, requestId = id, page, more, known, total, entries = rows });
+                SendPacket(new { version = 1, kind = "bestiary", token, requestId = id, page, more, known, total, entries = rows, habitats = habitatNames });
             }
             catch (Exception ex)
             {
@@ -122,8 +139,7 @@ namespace TerrariaDSVanilla
                     return;
                 }
                 var info = (Read(entry, "Info") as IList).Cast<object>().ToList();
-                var habitats = info.Where(e => e.GetType().GetMethod("GetDisplayNameKey", Flags) != null && !Bool(Read(e, "HideInPortraitInfo")))
-                    .Select(e => Text(Str(e.GetType().GetMethod("GetDisplayNameKey", Flags).Invoke(e, null)))).Distinct().ToList();
+                var habitats = Habitats(entry);
                 object stats = null;
                 var statElement = info.FirstOrDefault(e => e.GetType().Name == "NPCStatsReportInfoElement");
                 if (statElement != null)

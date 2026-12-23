@@ -2470,6 +2470,7 @@ class Panel : public QWidget {
     QLabel *bestiaryInfo=nullptr;
     QButtonGroup *bestiaryFilters=nullptr;
     QLineEdit *bestiarySearch=nullptr;
+    QComboBox *habitatBox=nullptr;
     QTimer portraitLoader;
     int bestiaryRequest=0, bestiaryPage=0;
     bool bestiaryControl=false;
@@ -2484,12 +2485,34 @@ class Panel : public QWidget {
     }
     void showBestiary(const QJsonObject &obj) {
         if(obj.value("requestId").toInt()!=bestiaryRequest || obj.value("page").toInt()!=bestiaryPage) return;
-        for(const auto row:obj.value("entries").toArray()) pendingBestiary.append(row);
+        // Habitats come as indexes into this page's name table; keep the names.
+        const auto names=obj.value("habitats").toArray();
+        for(const auto value:obj.value("entries").toArray()) {
+            auto row=value.toArray();
+            QJsonArray places;
+            for(const auto index:row.at(7).toArray()) places.append(names.at(index.toInt()).toString());
+            if(row.size()>7) row[7]=places;
+            pendingBestiary.append(row);
+        }
         // Large lists arrive in pages that each fit one datagram.
         if(obj.value("more").toBool()) { requestBestiary(bestiaryPage+1); return; }
         bestiaryInfo->setText(QString("Found %1 of %2").arg(obj.value("known").toInt()).arg(obj.value("total").toInt()));
         if(pendingBestiary==bestiaryRows) return;
         bestiaryRows=pendingBestiary;
+        // The habitat filter lists the habitats of creatures you have found.
+        QSet<QString> found;
+        for(const auto value:bestiaryRows) for(const auto place:value.toArray().at(7).toArray()) found.insert(place.toString());
+        QStringList sorted(found.begin(),found.end());
+        sorted.sort(Qt::CaseInsensitive);
+        const QString keep=habitatBox->currentIndex()>0 ? habitatBox->currentText() : QString();
+        {
+            const QSignalBlocker quiet(habitatBox);
+            habitatBox->clear();
+            habitatBox->addItem("All habitats");
+            habitatBox->addItems(sorted);
+            const int again=keep.isEmpty() ? 0 : habitatBox->findText(keep);
+            habitatBox->setCurrentIndex(again<0 ? 0 : again);
+        }
         filterBestiary();
     }
     // The first animation frame of the NPC's sheet, as the bestiary portrait shows it.
@@ -2525,6 +2548,7 @@ class Panel : public QWidget {
             // Search finds creatures you have found by name; unknown ones stay hidden.
             const QString query=bestiarySearch ? bestiarySearch->text().trimmed() : QString();
             if(!query.isEmpty() && (!unlock || !name.contains(query,Qt::CaseInsensitive))) continue;
+            if(habitatBox && habitatBox->currentIndex()>0 && !row.at(7).toArray().contains(habitatBox->currentText())) continue;
             auto *item=new QListWidgetItem(unlock ? name : "???");
             item->setSizeHint(QSize(80,86));
             item->setTextAlignment(Qt::AlignHCenter|Qt::AlignTop);
@@ -2654,7 +2678,11 @@ class Panel : public QWidget {
         bestiarySearch->setMinimumHeight(32);
         auto *bestiaryKeys=new QPushButton("Keys");
         bestiaryKeys->setCheckable(true); bestiaryKeys->setMinimumHeight(32);
-        searchRow->addWidget(bestiarySearch,1); searchRow->addWidget(bestiaryKeys);
+        habitatBox=new QComboBox;
+        habitatBox->addItem("All habitats");
+        habitatBox->setMinimumHeight(32);
+        connect(habitatBox,&QComboBox::currentIndexChanged,this,[this]{filterBestiary();});
+        searchRow->addWidget(bestiarySearch,1); searchRow->addWidget(habitatBox); searchRow->addWidget(bestiaryKeys);
         layout->addLayout(searchRow);
         auto *bestiaryKeypad=makeKeypad(bestiarySearch);
         bestiaryKeypad->hide();
