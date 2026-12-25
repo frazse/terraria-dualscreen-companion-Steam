@@ -21,8 +21,63 @@ else
     note "Armada bottom screen inactive; starting game normally."
     exec "$@"
 fi
+mac_executable() {
+    python3 -I - "$1/Contents/Info.plist" "$2" <<'PY' || note "Could not set the bundle executable to $2"
+import plistlib, sys
+path, name = sys.argv[1], sys.argv[2]
+with open(path, "rb") as f:
+    info = plistlib.load(f)
+if info.get("CFBundleExecutable") != name:
+    info["CFBundleExecutable"] = name
+    with open(path + ".new", "wb") as f:
+        plistlib.dump(info, f)
+    import os
+    os.replace(path + ".new", path)
+PY
+}
 linux_probe=
-if [[ "${TERRARIADS_LINUX:-0}" == 1 ]]; then
+mac_bridge=
+panel_dir=$PWD
+# macOS build through Machlator: Steam passes Terraria.app (or its MacOS/Terraria script). MonoKickstart runs
+# <name>.exe for <name>.bin.osx, so a copy of the game's runtime named TerrariaDS.bin.osx starts the bridge,
+# which then runs Terraria.exe. Steam updates and file checks remove the copies, so they are refreshed each start.
+argv=("$@")
+for i in "${!argv[@]}"; do
+    argument="${argv[$i]}"
+    case "$argument" in
+        *Terraria.app|*Terraria.app/*) ;;
+        *) continue ;;
+    esac
+    app="${argument%%Terraria.app*}Terraria.app"
+    macos="$app/Contents/MacOS" resources="$app/Contents/Resources"
+    panel_dir=$resources
+    # The bundle's executable is MonoKickstart's shell script, which Machlator cannot run, and Machlator starts
+    # whatever Info.plist names. Point it at the runtime itself (or at the bridge's copy, below).
+    mac_executable "$app" Terraria.bin.osx
+    # MonoKickstart's script also put MacOS/osx on the library path; the runtime looks beside the game's .exe.
+    export DYLD_LIBRARY_PATH="$macos/osx${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+    for lib in "$macos"/osx/*.dylib; do
+        [[ -e "$resources/${lib##*/}" ]] || ln -s "../MacOS/osx/${lib##*/}" "$resources/${lib##*/}" || :
+    done
+    if [[ "${TERRARIADS_MAC:-1}" != 1 ]]; then break; fi
+    if [[ ! -f "$here/mac-bridge/TerrariaDS.exe" || ! -f "$macos/Terraria.bin.osx" ]]; then
+        note "Mac bridge or game runtime missing; starting the game without telemetry."
+        break
+    fi
+    if cmp -s "$macos/Terraria.bin.osx" "$macos/TerrariaDS.bin.osx" ||
+        { cp -f "$macos/Terraria.bin.osx" "$macos/TerrariaDS.bin.osx.new" && mv -f "$macos/TerrariaDS.bin.osx.new" "$macos/TerrariaDS.bin.osx"; }; then
+        if cp -f "$here/mac-bridge/TerrariaDS.exe" "$here/mac-bridge/TerrariaDS.exe.config" "$here/mac-bridge/Newtonsoft.Json.dll" "$resources/"; then
+            mac_bridge="$macos/TerrariaDS.bin.osx"
+            mac_executable "$app" TerrariaDS.bin.osx
+            note "Using Mac telemetry bridge: $mac_bridge"
+        fi
+    fi
+    [[ -n "$mac_bridge" ]] || note "Mac bridge could not be installed; starting the game without telemetry."
+    break
+done
+if [[ -n "$mac_bridge" ]]; then
+    :
+elif [[ "${TERRARIADS_LINUX:-0}" == 1 ]]; then
     argv=("$@")
     for i in "${!argv[@]}"; do
         argument="${argv[$i]}"
@@ -83,14 +138,17 @@ else
 fi
 note "Starting companion panel on port $TERRARIADS_PORT"
 # Use host Qt and avoid inherited Steam/Proton library injection for the native panel.
-env -u LD_PRELOAD -u LD_LIBRARY_PATH "${bottom[@]}" env -u LD_PRELOAD -u LD_LIBRARY_PATH -u QT_QPA_PLATFORM "${platform[@]}" "QT_SCALE_FACTOR=${TERRARIADS_SCALE:-2}" "$panel" --port "$TERRARIADS_PORT" "${flags[@]}" >"$log" 2>&1 &
+# The panel reads item art from Content/Images under its working directory.
+(cd -- "$panel_dir" && exec env -u LD_PRELOAD -u LD_LIBRARY_PATH "${bottom[@]}" env -u LD_PRELOAD -u LD_LIBRARY_PATH -u QT_QPA_PLATFORM "${platform[@]}" "QT_SCALE_FACTOR=${TERRARIADS_SCALE:-2}" "$panel" --port "$TERRARIADS_PORT" "${flags[@]}") >"$log" 2>&1 &
 panel_pid=$!
 game_pid=
 cleanup() { kill "$panel_pid" 2>/dev/null || :; wait "$panel_pid" 2>/dev/null || :; }
 stop() { if [[ -n "$game_pid" ]]; then kill -TERM "$game_pid" 2>/dev/null || :; fi; }
 trap cleanup EXIT
 trap stop TERM INT
-if [[ -n "$linux_probe" ]]; then
+if [[ -n "$mac_bridge" ]]; then
+    TERRARIADS_MAC_LOG="$logdir/mac-bridge.log" "$@" &
+elif [[ -n "$linux_probe" ]]; then
     TERRARIADS_LINUX_LOG="$logdir/linux-probe.log" "$@" &
 else
     "$@" &

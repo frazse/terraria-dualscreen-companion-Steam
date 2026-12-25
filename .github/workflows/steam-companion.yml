@@ -83,3 +83,22 @@ jobs:
             build/launch.sh
             build/run-client.sh
           if-no-files-found: error
+  mac-bridge:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: |
+          dotnet build terraria-steam/mac-bridge/TerrariaDS.csproj -c Release -o build
+          install -m 755 terraria-steam/scripts/launch.sh build/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Terraria-DS-Steam-mac-bridge
+          path: |
+            build/TerrariaDS.exe
+            build/TerrariaDS.exe.config
+            build/Newtonsoft.Json.dll
+            build/launch.sh
+          if-no-files-found: error

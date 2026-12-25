@@ -190,6 +190,22 @@ Roadmap: verify the inventory, equipment, trash, chest, crafting, item action, w
 
 MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffiliated with Re-Logic.
 
+## Mac build through Machlator (Thor)
+
+On the Thor the game's macOS depot (it has arm64 code) runs natively through the Machlator compatibility tool, without FEX. Pick **Machlator** under Terraria's Properties → Compatibility, then use:
+
+```text
+TERRARIADS_HOTBAR=1 TERRARIADS_INVENTORY=1 TERRARIADS_HIDE_HUD=1 /var/home/armada/Games/Terraria-DS-Steam/launch.sh /usr/libexec/armada/armada-game-launch %command%
+```
+
+Install `TerrariaDS.exe`, `TerrariaDS.exe.config` and `Newtonsoft.Json.dll` from the `Terraria-DS-Steam-mac-bridge` CI artifact into `~/Games/Terraria-DS-Steam/mac-bridge/`. At every start `launch.sh`:
+
+- points the bundle's `CFBundleExecutable` at the game's runtime (`Terraria.bin.osx`), because the bundle's own executable is a shell script that Machlator cannot run;
+- puts `MacOS/osx` on the library path and links its libraries beside `Terraria.exe`;
+- copies the runtime as `TerrariaDS.bin.osx`. MonoKickstart runs `<name>.exe` for `<name>.bin.osx`, so this copy starts `TerrariaDS.exe`, which runs the game's own entry point and ticks the shared telemetry from the public `Main.OnPreDraw` event, with no patching.
+
+Steam updates and file checks undo these changes; the next start redoes them. `TERRARIADS_MAC=0` runs the plain game. The bridge logs to `~/.local/state/terrariads-steam/mac-bridge.log`. The Mac build keeps saves under the Machlator prefix (`compatdata/105600/machlator/home/Library/Application Support/Terraria`); on the Thor its `Players` and `Worlds` are links to `~/.local/share/Terraria`, so both builds share characters and worlds.
+
 ## Experimental Linux Steam bridge
 
 The Steam Linux x86-64 Terraria depot runs through FEX on the Thor and directly on x86-64 desktop Linux. The bridge observes the game’s update loop through bundled Mono and shares the Proton bridge’s single-player telemetry for inventory, equipment, buffs, item details, vitals and the explored map. The original game files stay in place. The initial position probe was verified in a live world on CachyOS. The live desktop test confirmed state and map packets, and touchscreen-style hotbar selection worked. Thor verification is pending.

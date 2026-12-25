@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Mac (Machlator) bridge: MonoKickstart runs <name>.exe for <name>.bin.osx, so a copy of the game's
+       Terraria.bin.osx named TerrariaDS.bin.osx starts this launcher, which then runs the game itself. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>TerrariaDS</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <DefineConstants>$(DefineConstants);LINUX_BRIDGE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../vanilla/Telemetry.cs" Link="Telemetry.cs" />
+    <Compile Include="../vanilla/Town.cs" Link="Town.cs" />
+    <Compile Include="../vanilla/Chat.cs" Link="Chat.cs" />
+    <Compile Include="../vanilla/Bestiary.cs" Link="Bestiary.cs" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
