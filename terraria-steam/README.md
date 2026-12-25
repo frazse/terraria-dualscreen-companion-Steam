@@ -195,8 +195,10 @@ MIT license; Harmony is an external MIT-licensed dependency. Unofficial, unaffil
 On the Thor the game's macOS depot (it has arm64 code) runs natively through the Machlator compatibility tool, without FEX. Pick **Machlator** under Terraria's Properties → Compatibility, then use:
 
 ```text
-TERRARIADS_HOTBAR=1 TERRARIADS_INVENTORY=1 TERRARIADS_HIDE_HUD=1 /var/home/armada/Games/Terraria-DS-Steam/launch.sh /usr/libexec/armada/armada-game-launch %command%
+/var/home/armada/Games/Terraria-DS-Steam/launch.sh /usr/libexec/armada/armada-game-launch %command%
 ```
+
+`launch.sh` turns on touch hotbar, inventory control and HUD hiding by default (`TERRARIADS_HOTBAR`, `TERRARIADS_INVENTORY`, `TERRARIADS_HIDE_HUD`; set one to `0` to turn it off) and notes misspelt `TERRARIADS_` options in `launcher.log`.
 
 Install `TerrariaDS.exe`, `TerrariaDS.exe.config` and `Newtonsoft.Json.dll` from the `Terraria-DS-Steam-mac-bridge` CI artifact into `~/Games/Terraria-DS-Steam/mac-bridge/`. At every start `launch.sh`:
 
