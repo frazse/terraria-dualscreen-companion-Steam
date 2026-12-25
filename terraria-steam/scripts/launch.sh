@@ -114,6 +114,15 @@ elif [[ "${TERRARIADS_VANILLA:-0}" == 1 ]]; then
     if (( ! found )); then note "Terraria.exe argument not found; starting game normally."; exec "$@"; fi
     set -- "${argv[@]}"
 fi
+# Touch controls and HUD hiding are the normal setup; set any of these to 0 in the launch options to turn it off.
+export TERRARIADS_HOTBAR="${TERRARIADS_HOTBAR:-1}" TERRARIADS_INVENTORY="${TERRARIADS_INVENTORY:-1}"
+export TERRARIADS_HIDE_HUD="${TERRARIADS_HIDE_HUD:-1}"
+for name in $(compgen -e); do
+    case $name in
+        TERRARIA_*|TERRARIADS_*) [[ $name =~ ^TERRARIADS_(HOTBAR|INVENTORY|HIDE_HUD|PORT|TOKEN|MAC|MAC_LOG|LINUX|LINUX_LOG|LINUX_PROBE|VANILLA|DESKTOP|SCALE|PROFILE|MAP|BOTTOM_PLATFORM|BACKGROUND|FLASHES|UI_SOUNDS)$ ]] ||
+            note "Unknown launch option $name (typo?)" ;;
+    esac
+done
 export TERRARIADS_PORT="$(( 20000 + RANDOM % 35000 ))"
 if ! read -r TERRARIADS_TOKEN </proc/sys/kernel/random/uuid; then note "Session token unavailable"; exec "$@"; fi
 export TERRARIADS_TOKEN
