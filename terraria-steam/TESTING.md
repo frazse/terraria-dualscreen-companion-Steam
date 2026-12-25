@@ -57,3 +57,5 @@ TERRARIADS_LINUX=1 TERRARIADS_DESKTOP=1 TERRARIADS_SCALE=1 TERRARIADS_HOTBAR=1 T
 ## Thor (Proton and Linux client)
 
 Everything listed under the CachyOS checks in the README still needs a run on the AYN Thor.
+- [ ] Shop **Details**: pick a shop item and tap Details; the item's stats and tooltip appear.
+- [ ] Mac build through Machlator on the Thor: game, panel, inventory drag and drop and Nearby work.

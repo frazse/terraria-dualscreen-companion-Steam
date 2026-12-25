@@ -1816,7 +1816,7 @@ class Panel : public QWidget {
     void inspect(const QString &container,const QJsonObject &item,const QString &slot) {
         if(!gamePort) return;
         const QString name=item.value("name").toString();
-        const int id=openDetails(name+"\n"+slot+QString(" · ×%1").arg(item.value("stack").toInt()),"Loading item details…");
+        const int id=openDetails(name+"\n"+slot+(item.value("stack").toInt()>0 ? QString(" · ×%1").arg(item.value("stack").toInt()) : QString()),"Loading item details…");
         auto request=QJsonObject{{"version",1},{"kind","item_inspect"},{"token",token},
             {"requestId",id},{"container",container},{"slot",item.value("slot")},
             {"type",item.value("type")},{"name",name}};
@@ -2178,7 +2178,7 @@ class Panel : public QWidget {
     QListWidget *peopleList=nullptr, *nearbyList=nullptr, *shopList=nullptr;
     QLabel *housingResult=nullptr, *talkName=nullptr, *talkText=nullptr, *shopMoney=nullptr;
     QScrollArea *talkScroll=nullptr;
-    QPushButton *checkRoom=nullptr, *moveIn=nullptr, *moveOut=nullptr, *talkButton=nullptr, *buyOne=nullptr;
+    QPushButton *checkRoom=nullptr, *moveIn=nullptr, *moveOut=nullptr, *talkButton=nullptr, *buyOne=nullptr, *shopDetails=nullptr;
     QGridLayout *talkButtons=nullptr;
     QTimer peopleRefresh;
     int peopleRequest=0, housingRequest=0, talkingTo=-1, shopIndex=0;
@@ -2418,12 +2418,14 @@ class Panel : public QWidget {
             auto *row=new QListWidgetItem(icon,line);
             row->setData(Qt::UserRole,item.value("slot").toInt());
             row->setData(Qt::UserRole+1,item.value("type").toInt());
+            row->setData(Qt::UserRole+2,item);
             row->setForeground(ItemGrid::rarityColor(item.value("rare").toInt()));
             shopList->addItem(row);
             if(item.value("slot").toInt()==keep) shopList->setCurrentItem(row);
         }
         shopList->verticalScrollBar()->setValue(scroll);
         buyOne->setEnabled(shopList->currentItem()!=nullptr);
+        shopDetails->setEnabled(shopList->currentItem()!=nullptr);
     }
     void resetTown() {
         townControl=false; bestiaryControl=false; talkingTo=-1; shopIndex=0; updateStoreMode();
@@ -2932,10 +2934,19 @@ class Panel : public QWidget {
         buyOne=new QPushButton("Buy 1"); buyOne->setMinimumHeight(36); buyOne->setEnabled(false);
         // Holding Buy 1 repeats, like holding the mouse on a shop slot.
         buyOne->setAutoRepeat(true); buyOne->setAutoRepeatDelay(500); buyOne->setAutoRepeatInterval(250);
-        shop->addWidget(buyOne);
+        shopDetails=new QPushButton("Details"); shopDetails->setMinimumHeight(36); shopDetails->setEnabled(false);
+        auto *shopButtons=new QHBoxLayout; shopButtons->setSpacing(4);
+        shopButtons->addWidget(buyOne,2); shopButtons->addWidget(shopDetails,1);
+        shop->addLayout(shopButtons);
         shopView->hide();
         view->addWidget(shopView,3);
-        connect(shopList,&QListWidget::currentItemChanged,this,[this]{buyOne->setEnabled(shopList->currentItem()!=nullptr);});
+        connect(shopList,&QListWidget::currentItemChanged,this,[this]{
+            buyOne->setEnabled(shopList->currentItem()!=nullptr);
+            shopDetails->setEnabled(shopList->currentItem()!=nullptr);
+        });
+        connect(shopDetails,&QPushButton::clicked,this,[this]{
+            if(auto *row=shopList->currentItem()) inspect("shop",row->data(Qt::UserRole+2).toJsonObject(),"Shop");
+        });
         connect(buyOne,&QPushButton::clicked,this,[this]{
             auto *row=shopList->currentItem();
             if(row) sendInventoryRequest({{"kind","shop_buy"},{"slot",row->data(Qt::UserRole).toInt()},{"type",row->data(Qt::UserRole+1).toInt()}});

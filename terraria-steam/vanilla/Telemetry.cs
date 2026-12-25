@@ -489,10 +489,13 @@ namespace TerrariaDSVanilla
         private static void SendItemDetails(object player, Dictionary<string, object> request)
         {
             string container = Str(request["container"]);
-            if (container != "inventory" && container != "armor" && container != "dye" && container != "chest") return;
+            if (container != "inventory" && container != "armor" && container != "dye" && container != "chest" &&
+                container != "shop") return;
             int id = Int(request["requestId"]), index = Int(request["slot"]), type = Int(request["type"]);
             string name = Str(request["name"]);
-            var slots = container == "chest" ? ContainerItems(player, out _) : Read(player, container) as Array;
+            var slots = container == "chest" ? ContainerItems(player, out _)
+                : container == "shop" ? ShopItems(Int(Static("npcShop")))
+                : Read(player, container) as Array;
             if (id <= 0 || type <= 0 || slots == null || index < 0 || index >= slots.Length) return;
             var item = slots.GetValue(index);
             if (Int(Read(item, "type")) != type || Str(Read(item, "Name")) != name || Int(Read(item, "stack")) <= 0)
