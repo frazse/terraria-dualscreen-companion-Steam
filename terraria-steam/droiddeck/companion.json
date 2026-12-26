@@ -2,16 +2,16 @@
   "format": 1,
   "id": "terrariads-steam",
   "name": "TerrariaDS",
-  "version": "0.1.0",
+  "version": "0.3.1",
   "author": "frazse",
-  "description": "Health, mana, buffs, hotbar and inventory from Terraria on the bottom screen.",
+  "description": "Inventory, equipment, crafting, map, town, bestiary, chests, shops and chat from Terraria on the bottom screen.",
   "games": [{ "steam": 105600 }],
   "page": "page/index.html",
   "link": { "listen": "tcp://127.0.0.1:19429", "framing": "lines", "token": true },
   "install": {
     "files": [{ "from": "game/TerrariaDSDroidDeck.exe", "to": "TerrariaDSDroidDeck.exe" }],
     "exe": { "replace": "Terraria.exe", "with": "TerrariaDSDroidDeck.exe" },
-    "env": { "TERRARIADS_HOTBAR": "1", "TERRARIADS_INVENTORY": "1", "TERRARIADS_HIDE_HUD": "bars,hotbar" }
+    "env": { "TERRARIADS_HOTBAR": "1", "TERRARIADS_INVENTORY": "1", "TERRARIADS_HIDE_HUD": "1" }
   },
   "permissions": ["commands"]
 }

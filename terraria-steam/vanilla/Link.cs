@@ -5,7 +5,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
-using System.Reflection;
 using System.Text;
 using System.Threading;
 
@@ -40,8 +39,6 @@ namespace TerrariaDSVanilla
             linked = true;
             // The secret goes only into the connection's first line, never into messages the page sees.
             token = "";
-            // The page has no tabs for the controller to cycle; its button keeps opening the inventory.
-            controllerTabs = false;
             new Thread(() => RunLink(port, Encoding.UTF8.GetBytes(secret + "\n")))
                 { IsBackground = true, Name = "TerrariaDS link" }.Start();
             return true;
@@ -151,6 +148,7 @@ namespace TerrariaDSVanilla
                     if (request == null || !request.ContainsKey("version") || Int(request["version"]) != 1 ||
                         !request.TryGetValue("kind", out object kind)) continue;
                     if (Str(kind) == "icons") { WantIcons(request); continue; }
+                    if (Str(kind) == "font") { SendFont(); continue; }
                     HandleRequest(player, request, Str(kind), now);
                     // Show the result of the touch right away.
                     next = now + 30;
@@ -171,7 +169,7 @@ namespace TerrariaDSVanilla
 
         private static void WantIcons(Dictionary<string, object> request)
         {
-            foreach (string group in new[] { "item", "buff" })
+            foreach (string group in IconGroups.Keys)
             {
                 if (!request.TryGetValue(group, out object value) || !(value is IEnumerable ids) || value is string) continue;
                 foreach (object id in ids)
@@ -179,51 +177,6 @@ namespace TerrariaDSVanilla
                     if (wantedIcons.Count >= 400) return;
                     wantedIcons.Enqueue(new KeyValuePair<string, int>(group, Int(id)));
                 }
-            }
-        }
-
-        private static MethodInfo loadItem;
-        private static bool iconsFailed;
-
-        // The picture comes from the texture the game has loaded, so the page needs none of its files.
-        // Pixels are RGBA with premultiplied alpha, as the game keeps them.
-        private static void SendIcon(KeyValuePair<string, int> wanted)
-        {
-            if (iconsFailed) return;
-            int id = wanted.Value;
-            try
-            {
-                bool item = wanted.Key == "item";
-                var assets = Read(main.Assembly.GetType("Terraria.GameContent.TextureAssets"), null, item ? "Item" : "Buff") as Array
-                    ?? throw new MissingMemberException("TextureAssets");
-                if (id <= 0 || id >= assets.Length) return;
-                if (item)
-                {
-                    if (loadItem == null) loadItem = main.GetMethod("LoadItem", Flags, null, new[] { typeof(int) }, null)
-                        ?? throw new MissingMemberException("Main.LoadItem");
-                    loadItem.Invoke(Static("instance"), new object[] { id });
-                }
-                var asset = assets.GetValue(id);
-                var texture = asset != null && Bool(Read(asset, "IsLoaded")) ? Read(asset, "Value") : null;
-                if (texture == null) return;
-                int width = Int(Read(texture, "Width")), height = Int(Read(texture, "Height"));
-                if (width <= 0 || height <= 0 || width * height > 1024 * 1024) return;
-                var pixels = new uint[width * height];
-                var getData = Array.Find(texture.GetType().GetMethods(), m => m.Name == "GetData" && m.GetParameters().Length == 1)
-                    ?? throw new MissingMemberException("Texture2D.GetData");
-                getData.MakeGenericMethod(typeof(uint)).Invoke(texture, new object[] { pixels });
-                int frames = item ? AnimationFrames(Static("itemAnimations") as Array, id) : 1;
-                int shown = Math.Max(1, height / frames);
-                if (width * shown > 128 * 1024) return;
-                var bytes = new byte[width * shown * 4];
-                Buffer.BlockCopy(pixels, 0, bytes, 0, bytes.Length);
-                SendPacket(new { version = 1, kind = "icon", group = wanted.Key, id, width, height = shown,
-                    pixels = Convert.ToBase64String(bytes) });
-            }
-            catch (Exception ex)
-            {
-                iconsFailed = ex is MissingMemberException;
-                log("Icon " + wanted.Key + " " + id + " failed: " + (ex.InnerException ?? ex).Message);
             }
         }
     }

@@ -7,21 +7,42 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="scene"></div>
 <header>
-  <div class="bar" id="health"><div class="fill"></div><span></span></div>
-  <div class="bar" id="mana"><div class="fill"></div><span></span></div>
-  <div id="defense"></div>
-  <div id="buffs"></div>
+  <div id="vitals"></div>
+  <div id="place"></div>
+  <div id="topbuttons"></div>
 </header>
-<main id="view">
-  <div class="grid" id="bag"></div>
-  <div class="grid" id="side"></div>
+<nav id="tabs"></nav>
+<main>
+  <section data-tab="items"><div class="chips" id="chips"></div><div class="grid" id="bag"></div><div class="tools" id="bagtools"></div><div class="grid" id="side"></div></section>
+  <section data-tab="gear"><div class="tools" id="gearhead"></div><div class="grid" id="gear"></div><div class="tools" id="petshead"></div><div class="grid" id="pets"></div></section>
+  <section data-tab="craft">
+    <div class="chips" id="craftparts"></div>
+    <div id="craftbody"><div id="recipes" class="scroll panel"></div><div id="recipe" class="panel"></div></div>
+    <div id="banners" class="scroll"></div>
+    <div id="guide" class="scroll"></div>
+  </section>
+  <section data-tab="map"><div id="mapbox"><canvas id="map"></canvas><div id="mapinfo"></div></div><div class="row" id="mapbuttons"></div></section>
+  <section data-tab="people"><div class="chips" id="peopleparts"></div><div id="town" class="scroll"></div><div class="chips" id="beastfilter"></div><div id="beasts" class="scroll"></div></section>
+  <section data-tab="chest"><div class="row" id="chestbuttons"></div><div class="grid" id="chest"></div><div class="grid" id="chestbag"></div></section>
+  <section data-tab="talk"><div id="talk" class="scroll"></div><div class="grid scroll" id="shop"></div></section>
 </main>
-<footer id="card"></footer>
+<div id="status"><div id="buffs"></div><div id="held"></div><div id="info"></div></div>
+<div class="grid plate" id="hotbar"></div>
+<div id="edges" hidden><div class="top">Drop</div><div class="bottom">Use / Equip</div><div class="left">Favourite</div><div class="right">Trash</div></div>
+<div id="cover" hidden><div id="window" class="panel"></div></div>
+<div id="chat" class="panel" hidden></div>
+<div id="keys" class="panel" hidden></div>
+<div id="tip" class="panel" hidden></div>
+<div id="pulse"></div>
 <div id="wait"></div>
 <div id="ghost" hidden></div>
-<div id="toast" hidden></div>
+<div id="toast" class="panel" hidden></div>
 <script src="/droiddeck/bridge.js"></script>
+<script src="font.js"></script>
+<script src="scene.js"></script>
+<script src="map.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

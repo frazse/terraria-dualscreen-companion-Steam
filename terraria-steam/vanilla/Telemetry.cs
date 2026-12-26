@@ -55,6 +55,7 @@ namespace TerrariaDSVanilla
         private static bool profile;
         private static long stateTicks, mapTicks, stateCalls, mapCalls, reusedPatches, sampledPatches;
         private static readonly SlotSnapshot Inventory = new SlotSnapshot();
+        private static readonly SlotSnapshot Misc = new SlotSnapshot(), MiscDyes = new SlotSnapshot();
         private static readonly SlotSnapshot Equipment = new SlotSnapshot();
         private static readonly SlotSnapshot Dyes = new SlotSnapshot();
         private static readonly SlotSnapshot Trash = new SlotSnapshot();
@@ -223,7 +224,7 @@ namespace TerrariaDSVanilla
             }
         }
 
-        private sealed class Buff { public int type; public string name; public int index; public bool removable; }
+        private sealed class Buff { public int type; public string name; public int index; public bool removable; public int time; }
 
         private static List<Buff> Buffs(object player)
         {
@@ -231,6 +232,7 @@ namespace TerrariaDSVanilla
             var result = new List<Buff>();
             if (active == null) return result;
             var debuff = Static("debuff") as bool[];
+            var times = Read(player, "buffTime") as int[];
             for (int index = 0; index < active.Length; index++)
             {
                 int id = active[index];
@@ -242,7 +244,8 @@ namespace TerrariaDSVanilla
                 }
                 // The game's right-click removal refuses debuffs and two special buffs.
                 bool removable = removeBuff != null && (debuff == null || id >= debuff.Length || !debuff[id]) && id != 60 && id != 151;
-                result.Add(new Buff { type = id, name = name, index = index, removable = removable });
+                result.Add(new Buff { type = id, name = name, index = index, removable = removable,
+                    time = times != null && index < times.Length ? times[index] / 60 : 0 });
             }
             return result;
         }
@@ -489,11 +492,28 @@ namespace TerrariaDSVanilla
             return result.ToArray();
         }
 
+        // What an item is and does, before player bonuses, for the item window and the crafting page.
+        private static object ItemStats(object item)
+        {
+            string style = Bool(Read(item, "melee")) ? "melee" : Bool(Read(item, "ranged")) ? "ranged" : Bool(Read(item, "magic")) ? "magic"
+                : Bool(Read(item, "summon")) ? "summon" : "";
+            string worn = Int(Read(item, "headSlot")) >= 0 ? "head" : Int(Read(item, "bodySlot")) >= 0 ? "body"
+                : Int(Read(item, "legSlot")) >= 0 ? "legs" : Bool(Read(item, "accessory")) ? "accessory" : "";
+            return new { damage = Int(Read(item, "damage")), style, crit = Int(Read(item, "crit")), useTime = Int(Read(item, "useAnimation")),
+                knockback = Convert.ToSingle(Read(item, "knockBack")), defense = Int(Read(item, "defense")), mana = Int(Read(item, "mana")),
+                healLife = Int(Read(item, "healLife")), healMana = Int(Read(item, "healMana")), pick = Int(Read(item, "pick")),
+                axe = Int(Read(item, "axe")) * 5, hammer = Int(Read(item, "hammer")), fishing = Int(Read(item, "fishingPole")), bait = Int(Read(item, "bait")),
+                worn, vanity = Bool(Read(item, "vanity")), ammo = Int(Read(item, "ammo")) > 0, places = Int(Read(item, "createTile")) >= 0 || Int(Read(item, "createWall")) > 0,
+                buff = Int(Read(item, "buffType")) > 0 && buffName != null ? Str(buffName.Invoke(null, new object[] { Int(Read(item, "buffType")) })) : "",
+                buffSeconds = Int(Read(item, "buffTime")) / 60, material = Bool(Read(item, "material")), consumable = Bool(Read(item, "consumable")),
+                value = Int(Read(item, "value")) };
+        }
+
         private static void SendItemDetails(object player, Dictionary<string, object> request)
         {
             string container = Str(request["container"]);
             if (container != "inventory" && container != "armor" && container != "dye" && container != "chest" &&
-                container != "shop") return;
+                container != "shop" && container != "miscEquips" && container != "miscDyes") return;
             int id = Int(request["requestId"]), index = Int(request["slot"]), type = Int(request["type"]);
             string name = Str(request["name"]);
             var slots = container == "chest" ? ContainerItems(player, out _)
@@ -524,6 +544,7 @@ namespace TerrariaDSVanilla
                 prefix = new object[0];
             }
             SendPacket(new { version = 1, kind = "item_details", token, requestId = id, lines, prefix,
+                stats = ItemStats(item),
                 damage = Int(Read(item, "damage")), defense = Int(Read(item, "defense")),
                 mana = Int(Read(item, "mana")),
                 healLife = Int(Read(item, "healLife")), healMana = Int(Read(item, "healMana")),
@@ -870,12 +891,15 @@ namespace TerrariaDSVanilla
                 switchLoadout != null ? "loadouts" : null, removeBuff != null ? "buffs" : null }.Where(n => n != null)));
         }
 
+        private static MethodInfo slotUnlocked;
         private static void WriteEquipmentExtras(object player, Dictionary<string, object> payload)
         {
             if (!equipControl) return;
             if (hiddenAccessories != null) payload["hiddenAccessories"] = hiddenAccessories.GetValue(player);
             var misc = Read(player, "miscEquips") as Array;
             var hideMisc = Read(player, "hideMisc");
+            if (slotUnlocked == null) slotUnlocked = player.GetType().GetMethod("IsItemSlotUnlockedAndUsable", Flags, null, new[] { typeof(int) }, null);
+            if (slotUnlocked != null) payload["lockedSlots"] = Enumerable.Range(3, 7).Where(i => !Bool(slotUnlocked.Invoke(player, new object[] { i }))).ToArray();
             if (misc != null && misc.Length > 1 && hideMisc != null && togglePet != null && toggleLight != null)
             {
                 var bit = hideMisc.GetType().GetProperties(Flags).FirstOrDefault(p => p.GetIndexParameters().Length == 1);
@@ -1095,7 +1119,7 @@ namespace TerrariaDSVanilla
             try { lines = TooltipLines(result); }
             catch (Exception ex) when (ex is TargetInvocationException || ex is AmbiguousMatchException) { lines = new string[0]; }
             SendPacket(new { version = 1, kind = "recipe_details", token, requestId = id, name = Str(Read(result, "Name")),
-                stack = Int(Read(result, "stack")), ingredients, requires, lines });
+                stack = Int(Read(result, "stack")), ingredients, requires, lines, stats = ItemStats(result) });
         }
 
         // The Guide's lookup: recipes that make an item, and recipes that use it, matched
@@ -1435,7 +1459,11 @@ namespace TerrariaDSVanilla
                 zone = pair[0];
                 break;
             }
-            return new { zone, deep = deep || zone == "underworld", day = Bool(Static("dayTime")), rain = Bool(Static("raining")) };
+            bool underworld = zone == "underworld", day = Bool(Static("dayTime"));
+            if (!linked) return new { zone, deep = deep || underworld, day, rain = Bool(Static("raining")) };
+            return new { zone, deep = deep || underworld, day, rain = Bool(Static("raining")), snow = Bool(Read(player, "ZoneSnow")),
+                time = Convert.ToDouble(Static("time")) / (day ? 54000.0 : 32400.0), lightning = Convert.ToSingle(Static("lightning")),
+                surface = (int)Convert.ToDouble(Static("worldSurface")), layers = Layers(player, underworld, deep) };
         }
 
         // Inventory filter chips, as in the Android companion: 1 weapons, 2 tools, 3 armour and
@@ -1534,7 +1562,8 @@ namespace TerrariaDSVanilla
         {
             int id = Int(request["requestId"]), slot = Int(request["slot"]);
             string container = Str(request["container"]);
-            if (!equipControl || id <= 0 || (container != "armor" && container != "dye")) return;
+            if (!equipControl || id <= 0 || (container != "armor" && container != "dye" &&
+                container != "miscEquips" && container != "miscDyes")) return;
             string reason = InventoryBusy(player, Read(player, "inventory") as Array);
             var slots = Read(player, container) as Array;
             if (reason == null && (slots == null || slot < 0 || slot >= slots.Length)) reason = "slot";
@@ -1811,7 +1840,7 @@ namespace TerrariaDSVanilla
         private const int HudBars = 1, HudHotbar = 2, HudMinimap = 4, HudDialog = 8;
         // Applied only while a conversation or a shop is open, which the panel then shows.
         private const int HudTalking = 16, HudShopping = 32;
-        private static int hudRequested, hudApplied = -1, hudBase;
+        private static int hudConfigured, hudRequested, hudApplied = -1, hudBase;
         private static long panelSeen = -100000;
         private static FieldInfo hudListField, hudNameField, minimapHeight;
         private static IList hudList;
@@ -1857,6 +1886,7 @@ namespace TerrariaDSVanilla
                 var uiScale = Enum.Parse(scaleField.FieldType, "UI");
                 var draw = Delegate.CreateDelegate(drawType, typeof(Telemetry).GetMethod(nameof(DrawBreathOnly), Flags));
                 breathLayer = Activator.CreateInstance(legacyType, "TerrariaDS: Breath", draw, uiScale);
+                hudConfigured = hudRequested;
                 log("HUD hiding enabled while the panel is connected");
             }
             catch (Exception ex)
@@ -2023,6 +2053,13 @@ namespace TerrariaDSVanilla
             if (kind == "talk") { Talk(player, obj); return; }
             if (kind == "shop_buy") { ShopBuy(player, obj); return; }
             if (kind == "shop_sell") { ShopSell(player, obj); return; }
+            if (kind == "hud")
+            {
+                // The panel's Hide HUD button; restore first, while the hidden parts are still known.
+                if (Bool(obj["on"])) hudRequested = hudConfigured;
+                else if (hudRequested != 0) { ApplyHud(0); hudRequested = hudBase = 0; }
+                return;
+            }
             if (kind == "pause") { SetPause(Bool(obj["on"])); nextItems = 0; return; }
             if (kind == "inventory_trash")
             {
@@ -2072,7 +2109,7 @@ namespace TerrariaDSVanilla
             viewActive = false;
             binaryPatches = false;
             nextItems = nextFullItems = 0;
-            Inventory.Reset(); Equipment.Reset(); Dyes.Reset(); Trash.Reset(); Container.Reset(); shownChest = -1; BuffNames.Clear();
+            Inventory.Reset(); Equipment.Reset(); Dyes.Reset(); Misc.Reset(); MiscDyes.Reset(); Trash.Reset(); Container.Reset(); shownChest = -1; BuffNames.Clear();
         }
 
         private static void SendPacket(object payload)
@@ -2316,8 +2353,8 @@ namespace TerrariaDSVanilla
                 int cy = viewMode == "follow" ? py : viewY;
                 int left = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldWidth - spanX, cx - spanX / 2));
                 int top = viewMode == "overview" ? 0 : Math.Max(0, Math.Min(worldHeight - spanY, cy - spanY / 2));
-                int detailStep = Math.Max(1, Math.Max((spanX + viewCols * 4 - 1) / viewCols * 4,
-                    (spanY + viewRows * 4 - 1) / viewRows * 4));
+                int detailStep = Math.Max(1, Math.Max((spanX + viewCols * 4 - 1) / (viewCols * 4),
+                    (spanY + viewRows * 4 - 1) / (viewRows * 4)));
                 int detailW=(spanX+detailStep-1)/detailStep, detailH=(spanY+detailStep-1)/detailStep;
                 if (viewMode=="follow")
                 {
@@ -2553,7 +2590,7 @@ namespace TerrariaDSVanilla
                     {"world",Str(Static("worldName"))}, {"worldId",WorldId()}, {"health",Int(Read(player,"statLife"))},
                     {"maxHealth",Int(Read(player,"statLifeMax2"))}, {"mana",Int(Read(player,"statMana"))},
                     {"maxMana",Int(Read(player,"statManaMax2"))}, {"defense",Int(Read(player,"statDefense"))},
-                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"bannerControl",claimableBanners != null}, {"chatControl",chatControl}, {"emoteControl",emoteMenu != null && playerEmote != null}, {"bestiaryControl",!bestiaryUnsupported && Static("BestiaryDB") != null}, {"itemActions",itemActions.ToArray()}, {"paused",Bool(Static("ingameOptionsWindow"))}, {"pauseControl",optionsOpen != null && optionsClose != null}, {"info",SafeInfoReadings(player)}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
+                    {"selected",Int(Read(player,"selectedItem"))}, {"hotbarControl",selectHotbar!=null}, {"inventoryControl",turnToAir!=null}, {"equipControl",equipControl}, {"trashControl",trashField!=null}, {"hudControl",hudConfigured != 0}, {"hudHidden",hudRequested != 0}, {"chestControl",chestControl}, {"craftControl",craftControl}, {"bannerControl",claimableBanners != null}, {"chatControl",chatControl}, {"emoteControl",emoteMenu != null && playerEmote != null}, {"bestiaryControl",!bestiaryUnsupported && Static("BestiaryDB") != null}, {"itemActions",itemActions.ToArray()}, {"paused",Bool(Static("ingameOptionsWindow"))}, {"pauseControl",optionsOpen != null && optionsClose != null}, {"info",SafeInfoReadings(player)}, {"chestId",chestControl ? Int(Read(player,"chest")) : -1}, {"dead",Bool(Read(player,"dead"))}, {"buffDetails",buffs}, {"buffs",buffs.Select(buff => buff.name).ToArray()}
                 };
                 var center = Read(player, "Center");
                 int tileX = 0, tileY = 0;
@@ -2579,6 +2616,11 @@ namespace TerrariaDSVanilla
                         equipControl ? Equippable : (Func<object, bool>)null, int.MaxValue, UseKind);
                     Equipment.Write(payload, "equipment", Read(player,"armor") as Array, animations, full);
                     Dyes.Write(payload, "dyes", Read(player,"dye") as Array, animations, full);
+                    if (linked)
+                    {
+                        Misc.Write(payload, "misc", Read(player,"miscEquips") as Array, animations, full);
+                        MiscDyes.Write(payload, "miscDyes", Read(player,"miscDyes") as Array, animations, full);
+                    }
                     if (trashField != null)
                         Trash.Write(payload, "trash", new[] { trashField.GetValue(player) }, animations, full);
                     WriteContainer(player, payload, animations, full);

@@ -14,6 +14,7 @@
     <Compile Include="../../mac-bridge/MacProgram.cs" Link="MacProgram.cs" />
     <Compile Include="../../vanilla/Telemetry.cs" Link="Telemetry.cs" />
     <Compile Include="../../vanilla/Link.cs" Link="Link.cs" />
+    <Compile Include="../../vanilla/Art.cs" Link="Art.cs" />
     <Compile Include="../../vanilla/Town.cs" Link="Town.cs" />
     <Compile Include="../../vanilla/Chat.cs" Link="Chat.cs" />
     <Compile Include="../../vanilla/Bestiary.cs" Link="Bestiary.cs" />
