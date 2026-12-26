@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <PlatformTarget Condition="'$(PlatformTarget)' == ''">x86</PlatformTarget>
+    <AssemblyName>TerrariaDSDroidDeck</AssemblyName>
+    <StartupObject>TerrariaDSDroidDeck.Launcher</StartupObject>
+    <LangVersion>latest</LangVersion>
+    <DefineConstants>$(DefineConstants);LINUX_BRIDGE</DefineConstants>
+    <DebugType>none</DebugType>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../mac-bridge/MacProgram.cs" Link="MacProgram.cs" />
+    <Compile Include="../../vanilla/Telemetry.cs" Link="Telemetry.cs" />
+    <Compile Include="../../vanilla/Link.cs" Link="Link.cs" />
+    <Compile Include="../../vanilla/Town.cs" Link="Town.cs" />
+    <Compile Include="../../vanilla/Chat.cs" Link="Chat.cs" />
+    <Compile Include="../../vanilla/Bestiary.cs" Link="Bestiary.cs" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <EmbeddedResource Include="$(PkgNewtonsoft_Json)/lib/net45/Newtonsoft.Json.dll" LogicalName="Newtonsoft.Json.dll" />
+  </ItemGroup>
+</Project>

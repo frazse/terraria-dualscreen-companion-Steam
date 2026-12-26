@@ -1,0 +1,4 @@
+/dist/
+/launcher/obj/
+/launcher/bin/
+__pycache__/

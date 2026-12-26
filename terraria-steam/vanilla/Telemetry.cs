@@ -96,8 +96,11 @@ namespace TerrariaDSVanilla
             int port;
             if (string.IsNullOrEmpty(token) || token.Length < 16 || token.Length > 128 ||
                 !int.TryParse(Environment.GetEnvironmentVariable("TERRARIADS_PORT"), out port) ||
-                port < 1024 || port > 65535) return false;
-            destination = new IPEndPoint(IPAddress.Loopback, port);
+                port < 1024 || port > 65535)
+            {
+                if (!ConfigureLink()) return false;
+            }
+            else destination = new IPEndPoint(IPAddress.Loopback, port);
             byte[] session = System.Text.Encoding.UTF8.GetBytes(token);
             patchHeaderSize = 4 + session.Length + 7 * sizeof(int);
             patchPacket = new byte[patchHeaderSize + PatchSize * PatchSize * 3];
@@ -1956,6 +1959,7 @@ namespace TerrariaDSVanilla
 
         private static void ReadPanelRequests(object player, long now)
         {
+            if (linked) { ReadLinkRequests(player, now); return; }
             var buffer = RequestBuffer;
             for (int i = 0; i < 8 && socket.Available > 0; i++)
             {
@@ -1971,85 +1975,90 @@ namespace TerrariaDSVanilla
                         !obj.TryGetValue("kind", out object kind) ||
                         !obj.ContainsKey("version") || Int(obj["version"]) != 1) continue;
                     panelSeen = now;
-                    if (Str(kind) == "item_inspect")
-                    {
-                        SendItemDetails(player, obj);
-                        continue;
-                    }
-                    if (Str(kind) == "hotbar_select")
-                    {
-                        SelectHotbar(player, obj);
-                        continue;
-                    }
-                    if (Str(kind) == "inventory_move")
-                    {
-                        MoveInventoryItem(player, obj);
-                        continue;
-                    }
-                    if (Str(kind) == "craft_list") { SendRecipes(player, obj); continue; }
-                    if (Str(kind) == "craft") { Craft(player, obj); continue; }
-                    if (Str(kind) == "recipe_details") { SendRecipeDetails(player, obj); continue; }
-                    if (Str(kind) == "recipe_lookup") { RecipeLookup(player, obj); continue; }
-                    if (Str(kind) == "item_search") { ItemSearch(obj); continue; }
-                    if (Str(kind) == "banner_list") { SendBanners(obj); continue; }
-                    if (Str(kind) == "banner_claim") { ClaimBanner(player, obj); continue; }
-                    if (Str(kind) == "chest_take") { TakeFromChest(player, obj); continue; }
-                    if (Str(kind) == "chest_store") { StoreInChest(player, obj); continue; }
-                    if (Str(kind) == "chest_action") { ChestAction(player, obj); continue; }
-                    if (Str(kind) == "item_action") { ItemAction(player, obj); continue; }
-                    if (Str(kind) == "equipment_extra") { EquipmentExtra(player, obj); continue; }
-                    if (Str(kind) == "map_tile") { SendMapTile(obj); continue; }
-                    if (Str(kind) == "people_list") { SendPeople(obj); continue; }
-                    if (Str(kind) == "ui_sound") { PlayUiSound(obj); continue; }
-                    if (Str(kind) == "chat_log") { SendChatLog(obj); continue; }
-                    if (Str(kind) == "chat_send") { SendChat(player, obj); continue; }
-                    if (Str(kind) == "emote_list") { SendEmotes(obj); continue; }
-                    if (Str(kind) == "emote") { Emote(player, obj); continue; }
-                    if (Str(kind) == "bestiary_list") { SendBestiary(obj); continue; }
-                    if (Str(kind) == "bestiary_entry") { SendBestiaryEntry(obj); continue; }
-                    if (Str(kind) == "housing") { Housing(player, obj); continue; }
-                    if (Str(kind) == "talk") { Talk(player, obj); continue; }
-                    if (Str(kind) == "shop_buy") { ShopBuy(player, obj); continue; }
-                    if (Str(kind) == "shop_sell") { ShopSell(player, obj); continue; }
-                    if (Str(kind) == "pause") { SetPause(Bool(obj["on"])); nextItems = 0; continue; }
-                    if (Str(kind) == "inventory_trash")
-                    {
-                        TrashInventoryItem(player, obj);
-                        continue;
-                    }
-                    if (Str(kind) == "inventory_equip")
-                    {
-                        EquipInventoryItem(player, obj);
-                        continue;
-                    }
-                    if (Str(kind) == "equipment_unequip")
-                    {
-                        UnequipItem(player, obj);
-                        continue;
-                    }
-                    if (Str(kind) != "map_view" || !mapEnabled || mapUnsupported) continue;
-                    string mode = Str(obj["mode"]);
-                    if (mode != "overview" && mode != "follow" && mode != "manual") continue;
-                    int seq = Int(obj["seq"]);
-                    if (seq <= viewSequence || seq > 1000000000) continue;
-                    viewMode = mode;
-                    viewSequence = seq;
-                    viewX = Math.Max(0, Math.Min(20000, Int(obj["centerX"])));
-                    viewY = Math.Max(0, Math.Min(20000, Int(obj["centerY"])));
-                    viewStep = Math.Max(1, Math.Min(128, Int(obj["step"])));
-                    if (obj.ContainsKey("cols") && obj.ContainsKey("rows"))
-                    {
-                        viewCols = Math.Max(40, Math.Min(128, Int(obj["cols"])));
-                        viewRows = Math.Max(40, Math.Min(128, Int(obj["rows"])));
-                    }
-                    viewActive = !obj.ContainsKey("active") || Bool(obj["active"]);
-                    binaryPatches = obj.TryGetValue("binaryPatches", out object binary) && Bool(binary);
-                    mapJob = null;
-                    mapFrame = null;
-                    nextMap = now;
+                    HandleRequest(player, obj, Str(kind), now);
                 }
                 catch (Exception) { /* malformed or oversized local datagram, ignore */ }
             }
+        }
+
+        private static void HandleRequest(object player, Dictionary<string, object> obj, string kind, long now)
+        {
+            if (kind == "item_inspect")
+            {
+                SendItemDetails(player, obj);
+                return;
+            }
+            if (kind == "hotbar_select")
+            {
+                SelectHotbar(player, obj);
+                return;
+            }
+            if (kind == "inventory_move")
+            {
+                MoveInventoryItem(player, obj);
+                return;
+            }
+            if (kind == "craft_list") { SendRecipes(player, obj); return; }
+            if (kind == "craft") { Craft(player, obj); return; }
+            if (kind == "recipe_details") { SendRecipeDetails(player, obj); return; }
+            if (kind == "recipe_lookup") { RecipeLookup(player, obj); return; }
+            if (kind == "item_search") { ItemSearch(obj); return; }
+            if (kind == "banner_list") { SendBanners(obj); return; }
+            if (kind == "banner_claim") { ClaimBanner(player, obj); return; }
+            if (kind == "chest_take") { TakeFromChest(player, obj); return; }
+            if (kind == "chest_store") { StoreInChest(player, obj); return; }
+            if (kind == "chest_action") { ChestAction(player, obj); return; }
+            if (kind == "item_action") { ItemAction(player, obj); return; }
+            if (kind == "equipment_extra") { EquipmentExtra(player, obj); return; }
+            if (kind == "map_tile") { SendMapTile(obj); return; }
+            if (kind == "people_list") { SendPeople(obj); return; }
+            if (kind == "ui_sound") { PlayUiSound(obj); return; }
+            if (kind == "chat_log") { SendChatLog(obj); return; }
+            if (kind == "chat_send") { SendChat(player, obj); return; }
+            if (kind == "emote_list") { SendEmotes(obj); return; }
+            if (kind == "emote") { Emote(player, obj); return; }
+            if (kind == "bestiary_list") { SendBestiary(obj); return; }
+            if (kind == "bestiary_entry") { SendBestiaryEntry(obj); return; }
+            if (kind == "housing") { Housing(player, obj); return; }
+            if (kind == "talk") { Talk(player, obj); return; }
+            if (kind == "shop_buy") { ShopBuy(player, obj); return; }
+            if (kind == "shop_sell") { ShopSell(player, obj); return; }
+            if (kind == "pause") { SetPause(Bool(obj["on"])); nextItems = 0; return; }
+            if (kind == "inventory_trash")
+            {
+                TrashInventoryItem(player, obj);
+                return;
+            }
+            if (kind == "inventory_equip")
+            {
+                EquipInventoryItem(player, obj);
+                return;
+            }
+            if (kind == "equipment_unequip")
+            {
+                UnequipItem(player, obj);
+                return;
+            }
+            if (kind != "map_view" || !mapEnabled || mapUnsupported) return;
+            string mode = Str(obj["mode"]);
+            if (mode != "overview" && mode != "follow" && mode != "manual") return;
+            int seq = Int(obj["seq"]);
+            if (seq <= viewSequence || seq > 1000000000) return;
+            viewMode = mode;
+            viewSequence = seq;
+            viewX = Math.Max(0, Math.Min(20000, Int(obj["centerX"])));
+            viewY = Math.Max(0, Math.Min(20000, Int(obj["centerY"])));
+            viewStep = Math.Max(1, Math.Min(128, Int(obj["step"])));
+            if (obj.ContainsKey("cols") && obj.ContainsKey("rows"))
+            {
+                viewCols = Math.Max(40, Math.Min(128, Int(obj["cols"])));
+                viewRows = Math.Max(40, Math.Min(128, Int(obj["rows"])));
+            }
+            viewActive = !obj.ContainsKey("active") || Bool(obj["active"]);
+            binaryPatches = obj.TryGetValue("binaryPatches", out object binary) && Bool(binary);
+            mapJob = null;
+            mapFrame = null;
+            nextMap = now;
         }
 
         private static void ResetMapView()
@@ -2069,6 +2078,7 @@ namespace TerrariaDSVanilla
         private static void SendPacket(object payload)
         {
             byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Encode(payload));
+            if (linked) { SendLine(bytes); return; }
             if (bytes.Length <= 60000 && socket != null) socket.SendTo(bytes, destination);
         }
 
@@ -2083,7 +2093,7 @@ namespace TerrariaDSVanilla
         private static void SendPatch(MapJob job)
         {
             var frame = job.Frame;
-            if (!binaryPatches)
+            if (!binaryPatches || linked)
             {
                 SendPacket(new { version = 1, kind = "map_patch", token, width = job.Width, height = job.Height,
                     pixels = Convert.ToBase64String(job.Pixels), patchX = job.X, patchY = job.Y,
@@ -2511,7 +2521,8 @@ namespace TerrariaDSVanilla
         public static void AfterUpdate()
         {
             long now = Clock.ElapsedMilliseconds;
-            if (main == null || destination == null) return;
+            if (main == null || (destination == null && !linked)) return;
+            if (linked && !ServeLink(now)) return;
             if (mapJob != null)
             {
                 long t = profile ? Stopwatch.GetTimestamp() : 0;
@@ -2526,7 +2537,7 @@ namespace TerrariaDSVanilla
             long started = profile ? Stopwatch.GetTimestamp() : 0;
             try
             {
-                if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0) { hudBase = 0; ApplyHud(0); ResetMapView(); return; }
+                if (Bool(Static("gameMenu")) || Int(Static("netMode")) != 0) { hudBase = 0; ApplyHud(0); ResetMapView(); if (linked) SendIdle(); return; }
                 var player = Static("LocalPlayer");
                 if (player == null)
                 {
@@ -2578,10 +2589,14 @@ namespace TerrariaDSVanilla
                 WriteTown(player, payload);
                 payload["env"] = Surroundings(player);
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(Encode(payload));
-                if (bytes.Length <= 60000)
+                if (linked || bytes.Length <= 60000)
                 {
-                    if (socket == null) socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
-                    socket.SendTo(bytes, destination);
+                    if (linked) SendLine(bytes);
+                    else
+                    {
+                        if (socket == null) socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
+                        socket.SendTo(bytes, destination);
+                    }
                     if (!first) { first = true; log("First state packet sent"); }
                     ReadPanelRequests(player, now);
                     hudBase = now - panelSeen < 5000 ? hudRequested : 0;
